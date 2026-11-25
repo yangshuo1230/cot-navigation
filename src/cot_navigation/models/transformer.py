@@ -99,6 +99,7 @@ class TransformerLM(nn.Module):
         cache_mode: str | None = None,
         capture: dict | None = None,
         return_attn: bool = False,
+        last_only: bool = False,
     ) -> torch.Tensor | tuple[torch.Tensor, list]:
         if positions is None:
             positions = torch.arange(tokens.shape[1], device=tokens.device).unsqueeze(0).expand(tokens.shape[0], -1)
@@ -136,6 +137,8 @@ class TransformerLM(nn.Module):
             )
             if return_attn:
                 weights.append(layer_w)
+        if last_only:
+            x = x[:, -1:, :]
         logits = self.lm_head(self.final_norm(x))
         if return_attn:
             return logits, weights

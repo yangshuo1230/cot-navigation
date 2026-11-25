@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 from pilot import Episode, Query, advantages, policy_loss, query, summary, rollout
 from compare_copy import substitutions
+from continue_rl import objective, sample_batch
 from cot_navigation.models.transformer import TransformerLM
 from cot_navigation.protocols.tokenizer import Tokenizer
 
@@ -103,3 +104,28 @@ def test_loss_includes_first_error_and_excludes_prompt_and_padding():
     actual.backward()
     torch.optim.SGD(m.parameters(),lr=.01).step()
     assert not torch.equal(before,m.embed.weight)
+
+
+@pytest.mark.parametrize('arm,alpha',[('B',.2),('B',.8),('copy',None)])
+def test_shared_histories_preserve_rloo_loss_and_gradients(monkeypatch,arm,alpha):
+    paths=[[s,a,b,t,tok.yes],[s,a,a],[s,b,t,tok.no],[a]]
+    if arm=='copy':
+        paths=[path[:1] for path in paths]
+    eps=[episode(t,path) for path in paths]
+    q=eps[0].q
+    picks=iter([[s,s,s,a],[a,a,b],[b,a,t],[t,tok.no],[tok.yes]])
+    def sample(probs,count,replacement=False):
+        return torch.tensor([q.actions.index(x) for x in next(picks)]).view(-1,count)
+    monkeypatch.setattr(torch.Tensor,'multinomial',sample)
+    torch.manual_seed(37)
+    model=TransformerLM(len(tok),2,1,16,32,64)
+    lp,reward,_=sample_batch(model,torch.tensor([q.prompt]),torch.tensor([q.actions]),
+                              lambda _:q,tok,arm,alpha)
+    assert reward.tolist()[0]==pytest.approx([e.reward(arm,alpha) for e in eps])
+    actual,_=objective(lp,reward)
+    adv,_=advantages(eps,arm,alpha)
+    expected=policy_loss(model,eps,adv,tok)
+    torch.testing.assert_close(actual,expected)
+    for x,y in zip(torch.autograd.grad(actual,list(model.parameters())),
+                   torch.autograd.grad(expected,list(model.parameters()))):
+        torch.testing.assert_close(x,y,rtol=2e-5,atol=2e-6)
