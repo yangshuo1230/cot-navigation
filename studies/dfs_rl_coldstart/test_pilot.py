@@ -1,7 +1,9 @@
 import pytest
 import torch
+import numpy as np
+from types import SimpleNamespace
 
-from pilot import Episode, Query, advantages, policy_loss
+from pilot import Episode, Query, advantages, policy_loss, query, summary
 from cot_navigation.models.transformer import TransformerLM
 from cot_navigation.protocols.tokenizer import Tokenizer
 
@@ -12,7 +14,7 @@ adj = {s:{a,b}, a:set(), b:{t}, t:set(), isolated:set()}
 
 
 def episode(goal, sequence):
-    q = Query(0,[tok.id('<QUERY>'),s,goal,tok.id('|'),s],list(adj)+[tok.yes,tok.no],
+    q = Query(0,[tok.id('<QUERY>'),s,goal,tok.id('|')],list(adj)+[tok.yes,tok.no],
               adj,s,goal,int(goal != isolated))
     e = Episode(q)
     for token in sequence:
@@ -20,20 +22,46 @@ def episode(goal, sequence):
     return e
 
 
+def test_prompt_ends_at_query_separator():
+    arrays = {k: np.array(v) for k,v in dict(edge_src=[[0]],edge_dst=[[1]],
+              s_topo=[0],t_topo=[1],label=[1]).items()}
+    nodes = [tok.node_id(i) for i in range(16)]
+    store = SimpleNamespace(arrays=arrays, node_vocab_ids=lambda i, tokenizer: nodes)
+    q = query(store,0,tok)
+    assert q.prompt[-4:] == [tok.id('<QUERY>'),nodes[0],nodes[1],tok.id('|')]
+    assert len(q.actions) == 18 and q.src in q.actions
+
+
 def test_reward_and_backtrack():
-    yes = episode(t,[a,b,t,tok.yes])
-    no = episode(isolated,[a,b,t,tok.no])
-    wrong = episode(t,[a,b,b])
+    yes = episode(t,[s,a,b,t,tok.yes])
+    no = episode(isolated,[s,a,b,t,tok.no])
+    wrong = episode(t,[s,a,b,b])
     assert yes.success and no.success and yes.correct_backtracks == 1
     assert yes.reward('A') == no.reward('B') == 1
-    assert wrong.prefix == 2 and wrong.reward('A') == 0 and wrong.reward('B') == pytest.approx(.1)
+    assert wrong.prefix == 3 and wrong.reward('A') == 0 and wrong.reward('B') == pytest.approx(.12)
     assert not episode(t,[tok.no]).success
+
+
+def test_copy_required_even_for_a_dead_end():
+    q = Query(1,[tok.id('<QUERY>'),a,t,tok.id('|')],list(adj)+[tok.yes,tok.no],adj,a,t,0)
+    missing, complete, early = [Episode(q) for _ in range(3)]
+    missing.take(tok.no,tok)
+    assert missing.error == 'wrong_start' and missing.reward('B') == 0
+    complete.take(a,tok)
+    assert complete.reward('B') == pytest.approx(.2 / len(adj)) and not complete.success
+    complete.take(tok.no,tok)
+    early.take(a,tok)
+    early.take(tok.yes,tok)
+    stats = summary([missing,complete,early])
+    assert stats['start_copy_rate'] == 2 / 3 and stats['search_success_given_copy'] == .5
+    assert complete.success and stats['joint'] == 1 / 3
+    assert summary([missing])['search_success_given_copy'] is None
 
 
 def test_loss_includes_first_error_and_excludes_prompt_and_padding():
     torch.manual_seed(7)
     m = TransformerLM(len(tok),2,1,16,32,64)
-    eps = [episode(t,seq) for seq in ([a,b,t,tok.yes],[a,a],[b,t,tok.no],[tok.yes])]
+    eps = [episode(t,seq) for seq in ([s,a,b,t,tok.yes],[s,a,a],[s,b,t,tok.no],[a])]
     adv, diff = advantages(eps,'B')
     assert diff == 1 and abs(sum(adv)) < 1e-8
     lp = []

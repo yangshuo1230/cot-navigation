@@ -35,7 +35,7 @@ def query(store, i, tok):
     a = store.arrays
     edges = list(zip(a['edge_src'][i].tolist(), a['edge_dst'][i].tolist()))
     s, t = int(a['s_topo'][i]), int(a['t_topo'][i])
-    prompt = context_prompt(tok, nodes, edges, s, t) + [nodes[s]]
+    prompt = context_prompt(tok, nodes, edges, s, t)
     adj = {v: set() for v in nodes}
     for u, v in edges:
         adj[nodes[u]].add(nodes[v])
@@ -53,7 +53,7 @@ class Episode:
     success: bool = False
     backtracks: int = 0
     correct_backtracks: int = 0
-    first_legal: bool = False
+    start_correct: bool = False
 
     def __post_init__(self):
         self.stack = [self.q.src]
@@ -65,6 +65,13 @@ class Episode:
         if answer:
             self.pred = int(token == tok.yes)
         if self.error:  # Evaluation continues naturally after the first error.
+            return
+        if len(self.actions) == 1:
+            self.start_correct = token == self.q.src
+            if self.start_correct:
+                self.prefix = 1
+            else:
+                self.error = 'wrong_start'
             return
         goal = self.stack[-1] == self.q.dst
         popped = False
@@ -89,13 +96,11 @@ class Episode:
             self.seen.add(token)
             self.prefix += 1
             self.correct_backtracks += int(backtrack)
-        if len(self.actions) == 1:
-            self.first_legal = not self.error
 
     def reward(self, arm):
         if self.success:
             return 1.0
-        return 0.2 * self.prefix / (len(self.q.adj) - 1) if arm == 'B' else 0.0
+        return 0.2 * self.prefix / len(self.q.adj) if arm == 'B' else 0.0
 
 
 @torch.no_grad()
@@ -105,7 +110,7 @@ def rollout(model, qs, group, tok, *, greedy=False):
     prompts = torch.tensor([e.q.prompt for e in episodes], device=device)
     options = torch.tensor([e.q.actions for e in episodes], device=device)
     live = list(range(len(episodes)))
-    for _ in range(16):
+    for _ in range(len(qs[0].adj) + 1):
         logits = model(prompts)[:, -1].float().gather(1, options)
         picks = logits.argmax(1, keepdim=True) if greedy else logits.softmax(1).multinomial(1)
         tokens = options.gather(1, picks).flatten()
@@ -164,7 +169,10 @@ def summary(eps):
     def ratio(x, y):
         return x / y if y else None
     rec, spec = ratio(tp,tp+fn), ratio(tn,tn+fp)
-    return dict(n=n, joint=sum(e.success for e in eps)/n, first_legal=sum(e.first_legal for e in eps)/n,
+    copied = sum(e.start_correct for e in eps)
+    successes = sum(e.success for e in eps)
+    return dict(n=n, joint=successes/n, successes=successes, start_correct=copied,
+                start_copy_rate=copied/n, search_success_given_copy=ratio(successes,copied),
                 mean_prefix=sum(e.prefix for e in eps)/n, opportunities=opp,
                 backtrack_rate=ratio(sum(e.correct_backtracks for e in eps),opp),
                 tp=tp, tn=tn, fp=fp, fn=fn, invalid_positive=ip, invalid_negative=ine,
@@ -179,11 +187,13 @@ def evaluate(model, qs, tok):
     for i in range(0, len(qs), 32):
         eps.extend(rollout(model, qs[i:i+32], 1, tok, greedy=True))
     for e in eps:
-        nodes = [e.q.src] + (e.actions if e.pred is None else e.actions[:-1])
+        nodes = e.actions if e.pred is None else e.actions[:-1]
         legal = validate_nodes(nodes, e.q.label, e.q.adj, e.q.src, e.q.dst, tok, fifo=False)['valid']
         assert e.success == (legal and e.pred == e.q.label)
-    return {key: summary(rows) for key, rows in [('overall',eps), ('positive',[e for e in eps if e.q.label]),
-                                                 ('negative',[e for e in eps if not e.q.label])]}
+    groups = {'overall': eps, 'positive': [e for e in eps if e.q.label],
+              'negative': [e for e in eps if not e.q.label],
+              'requires_search': [e for e in eps if e.q.src != e.q.dst and e.q.adj[e.q.src]]}
+    return {key: summary(rows) for key, rows in groups.items() if rows}
 
 
 def main():
@@ -211,7 +221,9 @@ def main():
     meta = dict(depth=a.depth, arm=a.arm, steps=a.steps, seed=0, fingerprint=store.fingerprint,
                 initial_weights=state_hash.hexdigest(), git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
                 gpu=torch.cuda.get_device_name(), optimizer='AdamW', lr=3e-4, warmup=100,
-                weight_decay=0., precision='fp32', batch_queries=16, group=4, max_actions=16)
+                weight_decay=0., precision='fp32', batch_queries=16, group=4, max_actions=17,
+                start_protocol='sampled_in_loss', action_space='graph_nodes_plus_answers',
+                prefix_reward='0.2 * legal_generated_nodes / N')
     (a.out/'config.json').write_text(json.dumps(meta,indent=2))
     def log(row):
         with (a.out/'metrics.jsonl').open('a') as f:
@@ -224,7 +236,7 @@ def main():
     eps = []
     for i in range(0,len(zero),16):
         eps.extend(rollout(model,zero[i:i+16],4,tok))
-    log(dict(step=0, diagnostic='random_policy', trajectories=len(eps), first_legal=summary(eps)['first_legal'],
+    log(dict(step=0, diagnostic='random_policy', trajectories=len(eps), start_copy_rate=summary(eps)['start_copy_rate'],
              different_A=advantages(eps,'A')[1], different_B=advantages(eps,'B')[1]))
     log(dict(step=0,val=evaluate(model,val,tok)))
     rng = np.random.default_rng(123)
