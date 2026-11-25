@@ -152,6 +152,8 @@ def score(model,bank,rename_vocab_size=None):
     alt_hit=bank.alt_legal.gather(1,alt[:,None]).flatten()
     degree=bank.legal.sum(1)
     result={}
+    copied = bank.opts.gather(1,picks[:,None]).flatten() == bank.prompt[:,-3]
+    result['goal_copy'] = dict(n=len(hit), copied=int(copied.sum()), copied_correct=int((copied & hit).sum()))
     mass = torch.cat(legal_mass).clamp(0, 1)
     result['policy'] = dict(expected_reward=float(mass.mean()), mixed_probability={
         str(k): float((1 - mass.pow(k) - (1-mass).pow(k)).mean()) for k in (4, 16)})
@@ -198,13 +200,13 @@ def train(args):
     sha=hashlib.sha256()
     for p in model.parameters(): sha.update(p.detach().cpu().numpy().tobytes())
     banks={s:Bank(args.data/f'n{args.n}_{s}.npz',tok,'cuda') for s in ('train','val','test')}
-    atomic_json(args.out/'config.json',dict(n=args.n,depth=args.depth,seed=0,initial=sha.hexdigest(),
+    config = dict(n=args.n,depth=args.depth,seed=0,initial=sha.hexdigest(),
                 dataset=hashlib.sha256((args.data/'manifest.json').read_bytes()).hexdigest(),
                 git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),queries=64,
                 objective='exact_reward' if args.exact_reward else 'rloo',
                 rollouts=None if args.exact_reward else args.rollouts,
-                max_updates=20000,lr=3e-4,warmup_updates=100,weight_decay=0,
-                rename_nodes=args.rename_nodes,rename_seed=191 if args.rename_nodes else None))
+                max_updates=args.max_updates,lr=3e-4,warmup_updates=100,weight_decay=0,
+                rename_nodes=args.rename_nodes,rename_seed=191 if args.rename_nodes else None)
     bank=banks['train']
     pools=[np.flatnonzero(bank.goal_neighbor_np==v) for v in [False,True]]
     opt=torch.optim.AdamW(model.parameters(),lr=3e-4,weight_decay=0.)
@@ -212,16 +214,39 @@ def train(args):
     rename_rng = torch.Generator(device='cuda').manual_seed(191) if args.rename_nodes else None
     torch.cuda.manual_seed(789)
     updates=batches=0
+    if args.resume_from is not None:
+        previous = json.loads((args.resume_from.parent/'config.json').read_text())
+        previous.setdefault('objective', 'rloo')
+        for key in ('n','depth','initial','dataset','queries','objective','rollouts','lr',
+                    'warmup_updates','weight_decay','rename_nodes','rename_seed'):
+            if previous[key] != config[key]:
+                raise ValueError(f'Checkpoint configuration mismatch for {key}')
+        state = torch.load(args.resume_from, map_location='cpu', weights_only=False)
+        updates, batches = state['updates'], state['batches']
+        if not 0 < updates < args.max_updates:
+            raise ValueError('Resume target must exceed the checkpoint update count')
+        model.load_state_dict(state['model'])
+        opt.load_state_dict(state['optimizer'])
+        if {int(slot['step']) for slot in opt.state.values()} != {updates}:
+            raise ValueError('Optimizer steps disagree with checkpoint updates')
+        rng.bit_generator.state = state['rng']
+        torch.cuda.set_rng_state(state['action_rng'])
+        if rename_rng is not None:
+            rename_rng.set_state(state['rename_rng'])
+        config.update(resume_from=str(args.resume_from.resolve()), start_updates=updates)
+        del state
+    atomic_json(args.out/'config.json', config)
+    start_updates, start_batches = updates, batches
     mixed_queries = torch.zeros((), dtype=torch.long, device='cuda')
     start=time.monotonic()
     def assess():
         vocab_size = len(tok) if args.rename_nodes else None
         metrics=dict(updates=updates,batches=batches,val=score(model,banks['val'],vocab_size))
-        if updates==20000: metrics['test']=score(model,banks['test'],vocab_size)
+        if updates in (50000,args.max_updates): metrics['test']=score(model,banks['test'],vocab_size)
         atomic_json(args.out/f'metrics_{updates}.json',metrics)
         print(json.dumps(dict(kind='evaluation',updates=updates,all=metrics['val']['all'])),flush=True)
     assess()
-    while updates<20000:
+    while updates<args.max_updates:
         ids=rng.permutation(np.concatenate([rng.choice(p,32,replace=False) for p in pools]))
         ids=torch.as_tensor(ids,device='cuda')
         prompt, options, legal = bank.prompt[ids], bank.opts[ids], bank.legal[ids]
@@ -245,14 +270,18 @@ def train(args):
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step()
             updates+=1
-        if batches%200==0:
-            rate = dict(kind='rate',updates=updates,batches=batches,updates_s=updates/(time.monotonic()-start))
+        if (batches-start_batches)%200==0:
+            rate = dict(kind='rate',updates=updates,batches=batches,updates_s=(updates-start_updates)/(time.monotonic()-start))
             if not args.exact_reward:
                 rate['mixed_query_fraction'] = mixed_queries.item() / (len(ids) * 200)
                 mixed_queries.zero_()
             print(json.dumps(rate),flush=True)
-        if informative and updates in (2000,*MILESTONES):
+        if not informative:
+            continue
+        save = updates in (2000,*MILESTONES,args.max_updates) or updates % 5000 == 0
+        if save or (args.resume_from is not None and updates % 1000 == 0):
             assess()
+        if save:
             temp=args.out/'writing.pt'
             torch.save(dict(updates=updates,batches=batches,model=model.state_dict(),optimizer=opt.state_dict(),
                             rng=rng.bit_generator.state,action_rng=torch.cuda.get_rng_state(),
@@ -270,6 +299,8 @@ if __name__=='__main__':
         sub.add_argument('--data',required=True,type=Path)
         sub.add_argument('--out',required=True,type=Path)
         if mode=='train':
+            sub.add_argument('--resume-from',type=Path)
+            sub.add_argument('--max-updates',type=int,default=20000)
             estimation = sub.add_mutually_exclusive_group()
             estimation.add_argument('--rollouts',type=int,choices=[4,16],default=4)
             estimation.add_argument('--exact-reward',action='store_true')
