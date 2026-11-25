@@ -119,8 +119,21 @@ class Bank:
             self.hub=torch.as_tensor(np.repeat(adj.sum(axis=1).argmax(1),8),device=device)
 
 
+def rename_prompt(prompt, options, permutation, vocab_size):
+    # permutation maps old candidate indices to new indices in the same token set.
+    mapping = torch.arange(vocab_size, device=prompt.device).expand(len(prompt), -1)
+    mapping = mapping.scatter(1, options, options.gather(1, permutation))
+    return mapping.gather(1, prompt)
+
+
+def rename_training_batch(prompt, options, legal, vocab_size, generator):
+    permutation = torch.rand(options.shape, device=options.device, generator=generator).argsort(1)
+    return (rename_prompt(prompt, options, permutation, vocab_size),
+            torch.empty_like(legal).scatter_(1, permutation, legal))
+
+
 @torch.no_grad()
-def score(model,bank):
+def score(model,bank,rename_vocab_size=None):
     picks=[]; alternate=[]
     for i in range(0,len(bank.prompt),64):
         rows=slice(i,i+64)
@@ -146,6 +159,24 @@ def score(model,bank):
     result['source_change']=dict(n=int(bank.alt_valid.sum()),
                                 both_legal=int((bank.alt_valid & hit & alt_hit).sum()),
                                 changed=int((bank.alt_valid & (picks!=alt)).sum()))
+    if rename_vocab_size is not None:
+        # Match the original audit: four fixed cyclic relabelings per graph.
+        rng = np.random.default_rng(191)
+        graph_count, n = len(picks) // 8, bank.opts.shape[1]
+        same_id = same_node = 0
+        for _ in range(4):
+            order = rng.random((graph_count, n)).argsort(axis=1)
+            perm = np.empty_like(order)
+            np.put_along_axis(perm, order, np.roll(order, 1, axis=1), axis=1)
+            perm = torch.as_tensor(perm, device=picks.device).repeat_interleave(8, 0)
+            for i in range(0, len(picks), 64):
+                rows = slice(i, i+64)
+                opts = bank.opts[rows]
+                x = rename_prompt(bank.prompt[rows], opts, perm[rows], rename_vocab_size)
+                new_pick = next_logp(model, x, opts).argmax(1)
+                same_id += int((new_pick == picks[rows]).sum())
+                same_node += int((new_pick == perm[rows].gather(1, picks[rows,None]).flatten()).sum())
+        result['renaming'] = dict(n=4*len(picks), same_id=same_id, same_node=same_node)
     return result
 
 
@@ -160,26 +191,32 @@ def train(args):
     atomic_json(args.out/'config.json',dict(n=args.n,depth=args.depth,seed=0,initial=sha.hexdigest(),
                 dataset=hashlib.sha256((args.data/'manifest.json').read_bytes()).hexdigest(),
                 git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),queries=64,rollouts=4,
-                max_updates=20000,lr=3e-4,warmup_updates=100,weight_decay=0))
+                max_updates=20000,lr=3e-4,warmup_updates=100,weight_decay=0,
+                rename_nodes=args.rename_nodes,rename_seed=191 if args.rename_nodes else None))
     bank=banks['train']
     pools=[np.flatnonzero(bank.goal_neighbor_np==v) for v in [False,True]]
     opt=torch.optim.AdamW(model.parameters(),lr=3e-4,weight_decay=0.)
     rng=np.random.default_rng(20261129)
+    rename_rng = torch.Generator(device='cuda').manual_seed(191) if args.rename_nodes else None
     torch.cuda.manual_seed(789)
     updates=batches=0
     start=time.monotonic()
     def assess():
-        metrics=dict(updates=updates,batches=batches,val=score(model,banks['val']))
-        if updates==20000: metrics['test']=score(model,banks['test'])
+        vocab_size = len(tok) if args.rename_nodes else None
+        metrics=dict(updates=updates,batches=batches,val=score(model,banks['val'],vocab_size))
+        if updates==20000: metrics['test']=score(model,banks['test'],vocab_size)
         atomic_json(args.out/f'metrics_{updates}.json',metrics)
         print(json.dumps(dict(kind='evaluation',updates=updates,all=metrics['val']['all'])),flush=True)
     assess()
     while updates<20000:
         ids=rng.permutation(np.concatenate([rng.choice(p,32,replace=False) for p in pools]))
         ids=torch.as_tensor(ids,device='cuda')
-        lp=next_logp(model,bank.prompt[ids],bank.opts[ids])
+        prompt, options, legal = bank.prompt[ids], bank.opts[ids], bank.legal[ids]
+        if rename_rng is not None:
+            prompt, legal = rename_training_batch(prompt, options, legal, len(tok), rename_rng)
+        lp=next_logp(model,prompt,options)
         actions=lp.detach().exp().multinomial(4,replacement=True)
-        rewards=bank.legal[ids].gather(1,actions).float()
+        rewards=legal.gather(1,actions).float()
         loss,groups=objective(lp.gather(1,actions).flatten(),rewards)
         batches+=1
         informative=bool(groups.any())
@@ -196,7 +233,8 @@ def train(args):
             assess()
             temp=args.out/'writing.pt'
             torch.save(dict(updates=updates,batches=batches,model=model.state_dict(),optimizer=opt.state_dict(),
-                            rng=rng.bit_generator.state,action_rng=torch.cuda.get_rng_state()),temp)
+                            rng=rng.bit_generator.state,action_rng=torch.cuda.get_rng_state(),
+                            rename_rng=rename_rng.get_state() if rename_rng is not None else None),temp)
             temp.replace(args.out/f'milestone_{updates}.pt')
     atomic_json(args.out/'complete.json',dict(updates=updates,batches=batches))
 
@@ -210,6 +248,7 @@ if __name__=='__main__':
         sub.add_argument('--data',required=True,type=Path)
         sub.add_argument('--out',required=True,type=Path)
         if mode=='train':
+            sub.add_argument('--rename-nodes',action='store_true')
             sub.add_argument('--depth',type=int,choices=[6,12],required=True)
             sub.add_argument('--n',type=int,choices=[8,16],required=True)
     args=parser.parse_args()
