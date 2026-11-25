@@ -3,7 +3,8 @@ import torch
 import numpy as np
 from types import SimpleNamespace
 
-from pilot import Episode, Query, advantages, policy_loss, query, summary
+from pilot import Episode, Query, advantages, policy_loss, query, summary, rollout
+from compare_copy import substitutions
 from cot_navigation.models.transformer import TransformerLM
 from cot_navigation.protocols.tokenizer import Tokenizer
 
@@ -40,6 +41,28 @@ def test_reward_and_backtrack():
     assert yes.reward('A') == no.reward('B') == 1
     assert wrong.prefix == 3 and wrong.reward('A') == 0 and wrong.reward('B') == pytest.approx(.12)
     assert not episode(t,[tok.no]).success
+    assert wrong.reward('B', .8) == pytest.approx(.48)
+    assert yes.reward('B', .8) == 1.
+
+
+def test_single_step_copy_and_source_substitutions():
+    class Copier(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed = torch.nn.Embedding(len(tok), 1)
+
+        def forward(self, ids):
+            return torch.nn.functional.one_hot(ids[:, -3:-2],len(tok)).float()
+
+    model = Copier()
+    nodes = [tok.node_id(i) for i in range(16)]
+    q = Query(0,[tok.id('<QUERY>'),s,t,tok.id('|')],nodes+[tok.yes,tok.no],
+              {n:set() for n in nodes},s,t,0)
+    e, = rollout(model,[q],1,tok,greedy=True,copy_only=True)
+    assert e.actions==[s] and e.reward('copy')==1 and e.error=='' and e.pred is None
+    assert episode(t,[a]).reward('copy')==0
+    stats = substitutions(model,[q])
+    assert stats['original_correct']==1 and stats['output_changed']==stats['both_correct']==14
 
 
 def test_copy_required_even_for_a_dead_end():

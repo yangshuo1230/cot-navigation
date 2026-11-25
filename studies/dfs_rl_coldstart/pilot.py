@@ -97,14 +97,16 @@ class Episode:
             self.prefix += 1
             self.correct_backtracks += int(backtrack)
 
-    def reward(self, arm):
+    def reward(self, arm, alpha=0.2):
+        if arm == 'copy':
+            return float(self.start_correct)
         if self.success:
             return 1.0
-        return 0.2 * self.prefix / len(self.q.adj) if arm == 'B' else 0.0
+        return alpha * self.prefix / len(self.q.adj) if arm == 'B' else 0.0
 
 
 @torch.no_grad()
-def rollout(model, qs, group, tok, *, greedy=False):
+def rollout(model, qs, group, tok, *, greedy=False, copy_only=False):
     device = model.embed.weight.device
     episodes = [Episode(q) for q in qs for _ in range(group)]
     prompts = torch.tensor([e.q.prompt for e in episodes], device=device)
@@ -118,6 +120,8 @@ def rollout(model, qs, group, tok, *, greedy=False):
         for row, token in enumerate(tokens.tolist()):
             e = episodes[live[row]]
             e.take(token, tok)
+            if copy_only:
+                continue
             if e.pred is None and (greedy or not e.error):
                 keep.append(row)
         if not keep:
@@ -126,13 +130,13 @@ def rollout(model, qs, group, tok, *, greedy=False):
         options = options[keep]
         live = [live[j] for j in keep]
     for e in episodes:
-        if not (e.success or e.error):
+        if not copy_only and not (e.success or e.error):
             e.error = 'budget'
     return episodes
 
 
-def advantages(episodes, arm):
-    scores = np.array([e.reward(arm) for e in episodes]).reshape(-1, 4)
+def advantages(episodes, arm, alpha=0.2):
+    scores = np.array([e.reward(arm, alpha) for e in episodes]).reshape(-1, 4)
     adv = scores - (scores.sum(axis=1, keepdims=True) - scores) / 3
     adv[np.ptp(scores, axis=1) == 0] = 0
     return adv.flatten(), float(np.mean(np.ptp(scores, axis=1) > 0))
@@ -182,10 +186,13 @@ def summary(eps):
                 coverage=(n-ip-ine)/n, all_positive_support_recall=ratio(tp,tp+fn+ip), accuracy=(tp+tn)/n)
 
 
-def evaluate(model, qs, tok):
+def evaluate(model, qs, tok, *, copy_only=False):
     eps = []
     for i in range(0, len(qs), 32):
-        eps.extend(rollout(model, qs[i:i+32], 1, tok, greedy=True))
+        eps.extend(rollout(model, qs[i:i+32], 1, tok, greedy=True, copy_only=copy_only))
+    if copy_only:
+        correct = sum(e.start_correct for e in eps)
+        return {'overall': dict(n=len(eps), start_correct=correct, start_copy_rate=correct/len(eps))}
     for e in eps:
         nodes = e.actions if e.pred is None else e.actions[:-1]
         legal = validate_nodes(nodes, e.q.label, e.q.adj, e.q.src, e.q.dst, tok, fifo=False)['valid']
@@ -199,11 +206,15 @@ def evaluate(model, qs, tok):
 def main():
     p = argparse.ArgumentParser()
     p.add_argument('--depth', type=int, required=True, choices=(6,12))
-    p.add_argument('--arm', required=True, choices=('A','B'))
+    p.add_argument('--arm', required=True, choices=('A','B','copy'))
+    p.add_argument('--alpha', type=float, default=0.2)
     p.add_argument('--data', type=Path, required=True)
     p.add_argument('--out', type=Path, required=True)
     p.add_argument('--steps', type=int, default=2000)
     a = p.parse_args()
+    if not 0 <= a.alpha < 1 or (a.arm != 'B' and a.alpha != 0.2):
+        p.error('--alpha applies to arm B and must be in [0, 1)')
+    copy_only = a.arm == 'copy'
     a.out.mkdir(parents=True, exist_ok=False)
     torch.manual_seed(0)
     tok = Tokenizer(256, enable_stop=True)
@@ -221,9 +232,11 @@ def main():
     meta = dict(depth=a.depth, arm=a.arm, steps=a.steps, seed=0, fingerprint=store.fingerprint,
                 initial_weights=state_hash.hexdigest(), git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
                 gpu=torch.cuda.get_device_name(), optimizer='AdamW', lr=3e-4, warmup=100,
-                weight_decay=0., precision='fp32', batch_queries=16, group=4, max_actions=17,
+                weight_decay=0., precision='fp32', batch_queries=16, group=4, max_actions=1 if copy_only else 17,
                 start_protocol='sampled_in_loss', action_space='graph_nodes_plus_answers',
-                prefix_reward='0.2 * legal_generated_nodes / N')
+                alpha=a.alpha if a.arm=='B' else None,
+                objective='one_step_copy' if copy_only else 'dfs',
+                prefix_reward=f'{a.alpha} * legal_generated_nodes / N' if a.arm=='B' else None)
     (a.out/'config.json').write_text(json.dumps(meta,indent=2))
     def log(row):
         with (a.out/'metrics.jsonl').open('a') as f:
@@ -235,17 +248,17 @@ def main():
     zero = sample(np.random.default_rng(456),256)
     eps = []
     for i in range(0,len(zero),16):
-        eps.extend(rollout(model,zero[i:i+16],4,tok))
+        eps.extend(rollout(model,zero[i:i+16],4,tok,copy_only=copy_only))
     log(dict(step=0, diagnostic='random_policy', trajectories=len(eps), start_copy_rate=summary(eps)['start_copy_rate'],
-             different_A=advantages(eps,'A')[1], different_B=advantages(eps,'B')[1]))
-    log(dict(step=0,val=evaluate(model,val,tok)))
+             group_difference=advantages(eps,a.arm,a.alpha)[1]))
+    log(dict(step=0,val=evaluate(model,val,tok,copy_only=copy_only)))
     rng = np.random.default_rng(123)
     torch.manual_seed(789)
     optimizer_updates = 0
     with gzip.open(a.out/'rollouts.jsonl.gz','wt') as trace:
         for step in range(1,a.steps+1):
-            eps = rollout(model,sample(rng,16),4,tok)
-            adv, different = advantages(eps,a.arm)
+            eps = rollout(model,sample(rng,16),4,tok,copy_only=copy_only)
+            adv, different = advantages(eps,a.arm,a.alpha)
             opt.param_groups[0]['lr'] = 3e-4 * min(step/100,1)
             grad = 0.
             if different:
@@ -262,14 +275,16 @@ def main():
                     delta = float((model.embed.weight.detach()-before).abs().max())
                     assert delta > 0
                     log(dict(step=step,first_optimizer_update=True,max_embedding_change=delta))
-            record = [[e.q.index,e.actions,e.prefix,e.error,e.reward(a.arm),float(v)] for e,v in zip(eps,adv)]
+            record = [[e.q.index,e.actions,e.prefix,e.error,e.reward(a.arm,a.alpha),float(v)] for e,v in zip(eps,adv)]
             print(json.dumps([step,record],separators=(',',':')),file=trace)
             if step <= 5 or step % 20 == 0:
-                log(dict(step=step,group_difference=different,grad_norm=grad,optimizer_updates=optimizer_updates,joint=sum(e.success for e in eps)/len(eps),
+                log(dict(step=step,group_difference=different,grad_norm=grad,optimizer_updates=optimizer_updates,
+                         start_copy_rate=sum(e.start_correct for e in eps)/len(eps),
+                         joint=None if copy_only else sum(e.success for e in eps)/len(eps),
                          mean_prefix=sum(e.prefix for e in eps)/len(eps)))
             if step % 200 == 0 or step == a.steps:
                 trace.flush()
-                log(dict(step=step,val=evaluate(model,val,tok)))
+                log(dict(step=step,val=evaluate(model,val,tok,copy_only=copy_only)))
                 tmp = a.out/'checkpoint.tmp'
                 torch.save(dict(step=step,model=model.state_dict(),optimizer=opt.state_dict()),tmp)
                 tmp.replace(a.out/'latest.pt')
