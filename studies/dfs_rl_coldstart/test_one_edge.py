@@ -5,7 +5,7 @@ import numpy as np
 import torch
 
 from continue_rl import objective
-from one_edge import Bank, alternate_source, exact_reward_loss, make_queries, new_graph, rename_training_batch
+from one_edge import Bank, alternate_source, exact_reward_loss, make_queries, new_graph, rename_training_batch, uniform_targets
 from pilot import Tokenizer
 
 
@@ -23,6 +23,17 @@ def test_edge_bank_matches_physical_edges_after_renaming(tmp_path):
     tok=Tokenizer(256,enable_stop=True)
     bank=Bank(path,tok,'cpu')
     assert bank.goal_neighbor.sum()==4 and torch.all(bank.legal.any(1))
+    random_bank = Bank(path,tok,'cpu',uniform_target_seed=18)
+    assert torch.equal(random_bank.legal,bank.legal)
+    assert torch.equal(random_bank.prompt[:,:-3],bank.prompt[:,:-3])
+    new_targets = uniform_targets(pairs[:,0],8,18)
+    for i, (s,t) in enumerate(zip(pairs[:,0],new_targets)):
+        assert s != t and random_bank.prompt[i,-3] == tok.node_id(int(nodes[t]))
+        assert bool(random_bank.goal_neighbor[i]) == adj[s,t]
+        other = alternate_source(adj,s,t)
+        assert bool(random_bank.alt_valid[i]) == (other >= 0)
+        if other >= 0:
+            assert random_bank.alt_token[i] == tok.node_id(int(nodes[other]))
     for i,(s,t) in enumerate(pairs):
         names=[tok.node_id(int(x)) for x in nodes]
         assert bank.prompt[i,-5:].tolist()==[tok.id('<QUERY>'),names[s],names[t],tok.id('|'),names[s]]

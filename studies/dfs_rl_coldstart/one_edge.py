@@ -86,13 +86,25 @@ def prepare(args):
     atomic_json(args.out/'manifest.json',manifest)
 
 
+def uniform_targets(sources, n, seed):
+    draws = np.random.default_rng(seed).integers(n-1, size=sources.shape)
+    return draws + (draws >= sources)
+
+
 class Bank:
-    def __init__(self,path,tok,device):
+    def __init__(self,path,tok,device,uniform_target_seed=None):
         manifest=json.loads((path.parent/'manifest.json').read_text())
         assert hashlib.sha256(path.read_bytes()).hexdigest()==manifest['splits'][path.name]['sha']
         with np.load(path) as blob:
             nodes,edges,queries,alt=(blob[k] for k in ('nodes','edges','queries','alt'))
         n=nodes.shape[1]
+        if uniform_target_seed is not None:
+            queries[:,:,1] = uniform_targets(queries[:,:,0], n, uniform_target_seed)
+            if (alt >= 0).any():
+                for i, (us, vs) in enumerate(edges):
+                    adjacency = np.zeros((n,n), dtype=bool)
+                    adjacency[us,vs] = True
+                    alt[i] = [alternate_source(adjacency,s,t) for s,t in queries[i]]
         a={'node_token':nodes.repeat(8,axis=0),'edge_src':edges[:,0].repeat(8,axis=0),
            'edge_dst':edges[:,1].repeat(8,axis=0),'s_topo':queries[:,:,0].flatten(),
            't_topo':queries[:,:,1].flatten()}
@@ -109,7 +121,9 @@ class Bank:
         self.legal=torch.as_tensor(legal,device=device)
         target=rank[g[:,None],t].flatten()
         self.goal_neighbor_np=legal[np.arange(len(legal)),target]
-        assert legal.any(1).all() and self.goal_neighbor_np.sum()*2==len(legal)
+        assert legal.any(1).all() and np.all(s != t)
+        if uniform_target_seed is None:
+            assert self.goal_neighbor_np.sum()*2==len(legal)
         self.goal_neighbor=torch.as_tensor(self.goal_neighbor_np,device=device)
         if (alt>=0).any():
             self.alt_valid=torch.as_tensor(alt.flatten()>=0,device=device)
@@ -199,12 +213,18 @@ def train(args):
     model=TransformerLM(len(tok),args.depth,1,128,512,4096,dropout=0).cuda()
     sha=hashlib.sha256()
     for p in model.parameters(): sha.update(p.detach().cpu().numpy().tobytes())
-    banks={s:Bank(args.data/f'n{args.n}_{s}.npz',tok,'cuda') for s in ('train','val','test')}
+    target_seeds = dict(train=20261130, val=20261201, test=20261202) if args.uniform_targets else {}
+    banks={s:Bank(args.data/f'n{args.n}_{s}.npz',tok,'cuda',target_seeds.get(s) if s=='train' else None)
+           for s in ('train','val','test')}
+    uniform_eval = {s:Bank(args.data/f'n{args.n}_{s}.npz',tok,'cuda',target_seeds[s])
+                    for s in ('val','test') if args.uniform_targets}
     config = dict(n=args.n,depth=args.depth,seed=0,initial=sha.hexdigest(),
                 dataset=hashlib.sha256((args.data/'manifest.json').read_bytes()).hexdigest(),
                 git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),queries=64,
                 objective='exact_reward' if args.exact_reward else 'rloo',
                 rollouts=None if args.exact_reward else args.rollouts,
+                uniform_targets=args.uniform_targets, target_seeds=target_seeds,
+                train_goal_neighbor_fraction=float(banks['train'].goal_neighbor_np.mean()),
                 max_updates=args.max_updates,lr=3e-4,warmup_updates=100,weight_decay=0,
                 rename_nodes=args.rename_nodes,rename_seed=191 if args.rename_nodes else None)
     bank=banks['train']
@@ -217,8 +237,10 @@ def train(args):
     if args.resume_from is not None:
         previous = json.loads((args.resume_from.parent/'config.json').read_text())
         previous.setdefault('objective', 'rloo')
+        previous.setdefault('uniform_targets', False)
+        previous.setdefault('target_seeds', {})
         for key in ('n','depth','initial','dataset','queries','objective','rollouts','lr',
-                    'warmup_updates','weight_decay','rename_nodes','rename_seed'):
+                    'warmup_updates','weight_decay','rename_nodes','rename_seed','uniform_targets','target_seeds'):
             if previous[key] != config[key]:
                 raise ValueError(f'Checkpoint configuration mismatch for {key}')
         state = torch.load(args.resume_from, map_location='cpu', weights_only=False)
@@ -242,12 +264,18 @@ def train(args):
     def assess():
         vocab_size = len(tok) if args.rename_nodes else None
         metrics=dict(updates=updates,batches=batches,val=score(model,banks['val'],vocab_size))
-        if updates in (50000,args.max_updates): metrics['test']=score(model,banks['test'],vocab_size)
+        if updates in (20000,50000,args.max_updates): metrics['test']=score(model,banks['test'],vocab_size)
+        for split, eval_bank in uniform_eval.items():
+            if split in metrics:
+                metrics['uniform_'+split] = score(model,eval_bank,vocab_size)
         atomic_json(args.out/f'metrics_{updates}.json',metrics)
         print(json.dumps(dict(kind='evaluation',updates=updates,all=metrics['val']['all'])),flush=True)
     assess()
     while updates<args.max_updates:
-        ids=rng.permutation(np.concatenate([rng.choice(p,32,replace=False) for p in pools]))
+        if args.uniform_targets:
+            ids = rng.choice(len(bank.prompt),64,replace=False)
+        else:
+            ids=rng.permutation(np.concatenate([rng.choice(p,32,replace=False) for p in pools]))
         ids=torch.as_tensor(ids,device='cuda')
         prompt, options, legal = bank.prompt[ids], bank.opts[ids], bank.legal[ids]
         if rename_rng is not None:
@@ -279,7 +307,7 @@ def train(args):
         if not informative:
             continue
         save = updates in (2000,*MILESTONES,args.max_updates) or updates % 5000 == 0
-        if save or (args.resume_from is not None and updates % 1000 == 0):
+        if save or ((args.resume_from is not None or args.uniform_targets) and updates % 1000 == 0):
             assess()
         if save:
             temp=args.out/'writing.pt'
@@ -305,6 +333,7 @@ if __name__=='__main__':
             estimation.add_argument('--rollouts',type=int,choices=[4,16],default=4)
             estimation.add_argument('--exact-reward',action='store_true')
             sub.add_argument('--rename-nodes',action='store_true')
+            sub.add_argument('--uniform-targets',action='store_true')
             sub.add_argument('--depth',type=int,choices=[6,12],required=True)
             sub.add_argument('--n',type=int,choices=[8,16],required=True)
     args=parser.parse_args()
