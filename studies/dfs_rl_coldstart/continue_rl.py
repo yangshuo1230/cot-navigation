@@ -98,7 +98,10 @@ def sample_batch(model, prompts, opts, get_query, tok, arm, alpha):
 def objective(seq_lp, rewards):
     # Subtracting a within-group anchor also gives exactly zero for constant rewards.
     centered = rewards - rewards[:, :1]
-    adv = (4*centered - centered.sum(1,keepdim=True))/3
+    k = rewards.shape[1]
+    if k < 2:
+        raise ValueError("RLOO requires at least two rollouts per query")
+    adv = (k*centered - centered.sum(1,keepdim=True))/(k-1)
     return -(seq_lp*adv.flatten()).mean(), (centered != 0).any(1)
 
 

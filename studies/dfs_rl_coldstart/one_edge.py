@@ -135,10 +135,13 @@ def rename_training_batch(prompt, options, legal, vocab_size, generator):
 @torch.no_grad()
 def score(model,bank,rename_vocab_size=None):
     picks=[]; alternate=[]
+    legal_mass = []
     for i in range(0,len(bank.prompt),64):
         rows=slice(i,i+64)
         x=bank.prompt[rows]
-        picks.append(next_logp(model,x,bank.opts[rows]).argmax(1))
+        logp = next_logp(model,x,bank.opts[rows])
+        picks.append(logp.argmax(1))
+        legal_mass.append((logp.exp() * bank.legal[rows]).sum(1))
         alt=x.clone()
         alt[:,-4]=bank.alt_token[rows]
         alt[:,-1]=bank.alt_token[rows]
@@ -149,6 +152,9 @@ def score(model,bank,rename_vocab_size=None):
     alt_hit=bank.alt_legal.gather(1,alt[:,None]).flatten()
     degree=bank.legal.sum(1)
     result={}
+    mass = torch.cat(legal_mass).clamp(0, 1)
+    result['policy'] = dict(expected_reward=float(mass.mean()), mixed_probability={
+        str(k): float((1 - mass.pow(k) - (1-mass).pow(k)).mean()) for k in (4, 16)})
     for label,mask in [('all',degree>0),('goal_non_neighbor',~bank.goal_neighbor),
                        ('goal_neighbor',bank.goal_neighbor),('multi_neighbor',degree>1)]:
         if mask.any():
@@ -180,6 +186,10 @@ def score(model,bank,rename_vocab_size=None):
     return result
 
 
+def exact_reward_loss(logp, legal):
+    return -(logp.exp() * legal).sum(1).mean()
+
+
 def train(args):
     args.out.mkdir(parents=True,exist_ok=False)
     tok=Tokenizer(256,enable_stop=True)
@@ -190,7 +200,9 @@ def train(args):
     banks={s:Bank(args.data/f'n{args.n}_{s}.npz',tok,'cuda') for s in ('train','val','test')}
     atomic_json(args.out/'config.json',dict(n=args.n,depth=args.depth,seed=0,initial=sha.hexdigest(),
                 dataset=hashlib.sha256((args.data/'manifest.json').read_bytes()).hexdigest(),
-                git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),queries=64,rollouts=4,
+                git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),queries=64,
+                objective='exact_reward' if args.exact_reward else 'rloo',
+                rollouts=None if args.exact_reward else args.rollouts,
                 max_updates=20000,lr=3e-4,warmup_updates=100,weight_decay=0,
                 rename_nodes=args.rename_nodes,rename_seed=191 if args.rename_nodes else None))
     bank=banks['train']
@@ -200,6 +212,7 @@ def train(args):
     rename_rng = torch.Generator(device='cuda').manual_seed(191) if args.rename_nodes else None
     torch.cuda.manual_seed(789)
     updates=batches=0
+    mixed_queries = torch.zeros((), dtype=torch.long, device='cuda')
     start=time.monotonic()
     def assess():
         vocab_size = len(tok) if args.rename_nodes else None
@@ -215,11 +228,16 @@ def train(args):
         if rename_rng is not None:
             prompt, legal = rename_training_batch(prompt, options, legal, len(tok), rename_rng)
         lp=next_logp(model,prompt,options)
-        actions=lp.detach().exp().multinomial(4,replacement=True)
-        rewards=legal.gather(1,actions).float()
-        loss,groups=objective(lp.gather(1,actions).flatten(),rewards)
+        if args.exact_reward:
+            loss = exact_reward_loss(lp, legal)
+            informative = True
+        else:
+            actions = lp.detach().exp().multinomial(args.rollouts, replacement=True)
+            rewards = legal.gather(1, actions).float()
+            loss, groups = objective(lp.gather(1, actions).flatten(), rewards)
+            mixed_queries += groups.sum()
+            informative = bool(groups.any())
         batches+=1
-        informative=bool(groups.any())
         if informative:
             opt.param_groups[0]['lr']=3e-4*min((updates+1)/100,1)
             opt.zero_grad(set_to_none=True)
@@ -228,7 +246,11 @@ def train(args):
             opt.step()
             updates+=1
         if batches%200==0:
-            print(json.dumps(dict(kind='rate',updates=updates,batches=batches,updates_s=updates/(time.monotonic()-start))),flush=True)
+            rate = dict(kind='rate',updates=updates,batches=batches,updates_s=updates/(time.monotonic()-start))
+            if not args.exact_reward:
+                rate['mixed_query_fraction'] = mixed_queries.item() / (len(ids) * 200)
+                mixed_queries.zero_()
+            print(json.dumps(rate),flush=True)
         if informative and updates in (2000,*MILESTONES):
             assess()
             temp=args.out/'writing.pt'
@@ -248,6 +270,9 @@ if __name__=='__main__':
         sub.add_argument('--data',required=True,type=Path)
         sub.add_argument('--out',required=True,type=Path)
         if mode=='train':
+            estimation = sub.add_mutually_exclusive_group()
+            estimation.add_argument('--rollouts',type=int,choices=[4,16],default=4)
+            estimation.add_argument('--exact-reward',action='store_true')
             sub.add_argument('--rename-nodes',action='store_true')
             sub.add_argument('--depth',type=int,choices=[6,12],required=True)
             sub.add_argument('--n',type=int,choices=[8,16],required=True)

@@ -4,7 +4,8 @@ import json
 import numpy as np
 import torch
 
-from one_edge import Bank, alternate_source, make_queries, new_graph, rename_training_batch
+from continue_rl import objective
+from one_edge import Bank, alternate_source, exact_reward_loss, make_queries, new_graph, rename_training_batch
 from pilot import Tokenizer
 
 
@@ -46,3 +47,25 @@ def test_edge_bank_matches_physical_edges_after_renaming(tmp_path):
             neighbors = edges[edges[:,1] == row[-1], 2]
             assert set(bank.opts[i, legal[i]].tolist()) == set(neighbors.tolist())
             assert bool((neighbors == row[-3]).any()) == bool(bank.goal_neighbor[i])
+
+
+def test_sampled_loss_uses_other_rollouts_as_baseline():
+    for k in (4, 16):
+        lp = torch.linspace(-3, -1, 2*k, requires_grad=True)
+        rewards = torch.zeros(2, k)
+        rewards[0, ::3] = 1
+        loss, mixed = objective(lp, rewards)
+        others = (rewards.sum(1, keepdim=True) - rewards) / (k-1)
+        expected = -(rewards - others).flatten() / (2*k)
+        torch.testing.assert_close(torch.autograd.grad(loss, lp)[0], expected)
+        assert mixed.tolist() == [True, False]
+
+
+def test_exact_reward_uses_full_legal_probability_and_gradient():
+    logits = torch.tensor([[0.4, -0.1, 0.5], [-0.8, 0.2, 0.9]], requires_grad=True)
+    legal = torch.tensor([[True, False, True], [False, True, False]])
+    loss = exact_reward_loss(logits.log_softmax(1), legal)
+    prob = logits.detach().softmax(1)
+    mass = (prob * legal).sum(1, keepdim=True)
+    torch.testing.assert_close(loss, -mass.mean())
+    torch.testing.assert_close(torch.autograd.grad(loss, logits)[0], prob * (mass - legal.float()) / 2)
