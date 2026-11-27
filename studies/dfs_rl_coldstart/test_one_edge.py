@@ -91,3 +91,26 @@ def test_log_legal_mass_averages_per_query_and_preserves_tiny_mass_gradient():
     mass = (prob * legal).sum(1, keepdim=True)
     torch.testing.assert_close(loss, -mass.log().mean().float())
     torch.testing.assert_close(torch.autograd.grad(loss, logits)[0], ((prob - prob * legal / mass) / 2).float())
+
+
+def test_a2c_all_wrong_and_entropy_gradients():
+    from a2c_recovery import losses
+    logits = torch.tensor([[2.,0.]],requires_grad=True)
+    values = torch.tensor([.3],requires_grad=True)
+    actions = torch.zeros((1,16),dtype=torch.long)
+    rewards = torch.zeros_like(actions,dtype=torch.float)
+    def gradients(beta):
+        loss = losses(logits.log_softmax(1),values,actions,rewards,beta)
+        return torch.autograd.grad(loss,(logits,values))
+    actor,critic = gradients(0)
+    regularized,_ = gradients(.01)
+    assert regularized[0,0] > actor[0,0] > 0
+    torch.testing.assert_close(critic,values.detach())
+
+
+def test_a2c_actor_matches_checkpoint_forward():
+    from pilot import TransformerLM
+    model = TransformerLM(32,2,1,16,32,64,dropout=0)
+    tokens = torch.tensor([[3,7,9]])
+    hidden = model(tokens,last_only=True,return_features=True)
+    torch.testing.assert_close(model.lm_head(hidden),model(tokens,last_only=True))
