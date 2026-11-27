@@ -80,3 +80,14 @@ def test_exact_reward_uses_full_legal_probability_and_gradient():
     mass = (prob * legal).sum(1, keepdim=True)
     torch.testing.assert_close(loss, -mass.mean())
     torch.testing.assert_close(torch.autograd.grad(loss, logits)[0], prob * (mass - legal.float()) / 2)
+
+
+def test_log_legal_mass_averages_per_query_and_preserves_tiny_mass_gradient():
+    from one_edge import log_legal_mass_loss
+    logits = torch.tensor([[150., 0., 0.], [0., 1., 2.]], requires_grad=True)
+    legal = torch.tensor([[False, True, True], [True, False, True]])
+    loss = log_legal_mass_loss(logits.log_softmax(1), legal)
+    prob = logits.detach().double().softmax(1)
+    mass = (prob * legal).sum(1, keepdim=True)
+    torch.testing.assert_close(loss, -mass.log().mean().float())
+    torch.testing.assert_close(torch.autograd.grad(loss, logits)[0], ((prob - prob * legal / mass) / 2).float())

@@ -150,11 +150,14 @@ def rename_training_batch(prompt, options, legal, vocab_size, generator):
 def score(model,bank,rename_vocab_size=None):
     picks=[]; alternate=[]
     legal_mass = []
+    top_probs = []
     for i in range(0,len(bank.prompt),64):
         rows=slice(i,i+64)
         x=bank.prompt[rows]
         logp = next_logp(model,x,bank.opts[rows])
-        picks.append(logp.argmax(1))
+        top_logp, top_id = logp.max(1)
+        picks.append(top_id)
+        top_probs.append(top_logp.exp())
         legal_mass.append((logp.exp() * bank.legal[rows]).sum(1))
         alt=x.clone()
         alt[:,-4]=bank.alt_token[rows]
@@ -169,6 +172,12 @@ def score(model,bank,rename_vocab_size=None):
     copied = bank.opts.gather(1,picks[:,None]).flatten() == bank.prompt[:,-3]
     result['goal_copy'] = dict(n=len(hit), copied=int(copied.sum()), copied_correct=int((copied & hit).sum()))
     mass = torch.cat(legal_mass).clamp(0, 1)
+    wrong = mass[~hit]
+    top_wrong = torch.cat(top_probs)[~hit]
+    result['errors'] = dict(n=len(wrong), legal_mass_mean=float(wrong.mean()) if len(wrong) else None,
+                            legal_mass_median=float(wrong.median()) if len(wrong) else None,
+                            legal_mass_below_1pct=int((wrong < .01).sum()),
+                            top_wrong_at_least_90pct=int((top_wrong >= .9).sum()))
     result['policy'] = dict(expected_reward=float(mass.mean()), mixed_probability={
         str(k): float((1 - mass.pow(k) - (1-mass).pow(k)).mean()) for k in (4, 16)})
     for label,mask in [('all',degree>0),('goal_non_neighbor',~bank.goal_neighbor),
@@ -206,6 +215,10 @@ def exact_reward_loss(logp, legal):
     return -(logp.exp() * legal).sum(1).mean()
 
 
+def log_legal_mass_loss(logp, legal):
+    return -logp.masked_fill(~legal, -torch.inf).logsumexp(dim=1).mean()
+
+
 def train(args):
     args.out.mkdir(parents=True,exist_ok=False)
     tok=Tokenizer(256,enable_stop=True)
@@ -218,11 +231,12 @@ def train(args):
            for s in ('train','val','test')}
     uniform_eval = {s:Bank(args.data/f'n{args.n}_{s}.npz',tok,'cuda',target_seeds[s])
                     for s in ('val','test') if args.uniform_targets}
+    enumerated = args.exact_reward or args.log_legal_mass
     config = dict(n=args.n,depth=args.depth,seed=0,initial=sha.hexdigest(),
                 dataset=hashlib.sha256((args.data/'manifest.json').read_bytes()).hexdigest(),
                 git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),queries=64,
-                objective='exact_reward' if args.exact_reward else 'rloo',
-                rollouts=None if args.exact_reward else args.rollouts,
+                objective='log_legal_mass' if args.log_legal_mass else ('exact_reward' if args.exact_reward else 'rloo'),
+                rollouts=None if enumerated else args.rollouts,
                 uniform_targets=args.uniform_targets, target_seeds=target_seeds,
                 train_goal_neighbor_fraction=float(banks['train'].goal_neighbor_np.mean()),
                 max_updates=args.max_updates,lr=3e-4,warmup_updates=100,weight_decay=0,
@@ -281,8 +295,8 @@ def train(args):
         if rename_rng is not None:
             prompt, legal = rename_training_batch(prompt, options, legal, len(tok), rename_rng)
         lp=next_logp(model,prompt,options)
-        if args.exact_reward:
-            loss = exact_reward_loss(lp, legal)
+        if enumerated:
+            loss = log_legal_mass_loss(lp, legal) if args.log_legal_mass else exact_reward_loss(lp, legal)
             informative = True
         else:
             actions = lp.detach().exp().multinomial(args.rollouts, replacement=True)
@@ -300,7 +314,7 @@ def train(args):
             updates+=1
         if (batches-start_batches)%200==0:
             rate = dict(kind='rate',updates=updates,batches=batches,updates_s=(updates-start_updates)/(time.monotonic()-start))
-            if not args.exact_reward:
+            if not enumerated:
                 rate['mixed_query_fraction'] = mixed_queries.item() / (len(ids) * 200)
                 mixed_queries.zero_()
             print(json.dumps(rate),flush=True)
@@ -332,6 +346,7 @@ if __name__=='__main__':
             estimation = sub.add_mutually_exclusive_group()
             estimation.add_argument('--rollouts',type=int,choices=[4,16],default=4)
             estimation.add_argument('--exact-reward',action='store_true')
+            estimation.add_argument('--log-legal-mass',action='store_true')
             sub.add_argument('--rename-nodes',action='store_true')
             sub.add_argument('--uniform-targets',action='store_true')
             sub.add_argument('--depth',type=int,choices=[6,12],required=True)
