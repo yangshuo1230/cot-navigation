@@ -13,8 +13,8 @@ def read(path):
     return json.loads(path.read_text())
 
 
-def compare(out):
-    control, paired = [out / name for name in ('original', 'paired')]
+def compare(out,treatment='paired'):
+    control, paired = [out / name for name in ('original', treatment)]
     configs = [read(arm / 'config.json') for arm in (control, paired)]
     assert configs[0]['resume_sha'] == configs[1]['resume_sha']
     base = Path(configs[0]['resume_from']).parent
@@ -26,8 +26,14 @@ def compare(out):
     results[0]['test'].update(baseline_pairs)
     keys = ('joint', 'forced', 'unseen_after_return', 'probe_after_return', 'parent_internal',
             'history_child', 'history_parent', 'history_both', 'history_both_child_as_long')
+    if configs[0].get('reference_runs'):
+        assert configs[0]['reference_runs']==configs[1]['reference_runs']
+        fixed=read(control/'initial_fixed_test.json')
+        assert fixed==read(paired/'initial_fixed_test.json')
+        results[0]['test'].update(fixed)
+        keys+=('repeat_return',*fixed)
     rates = {name: {k: result['test'][k] for k in keys}
-             for name, result in zip(('base', 'original', 'paired'), results)}
+             for name, result in zip(('base', 'original', treatment), results)}
     store, tok = ContextStore(DATA), Tokenizer(256, enable_stop=True)
     with gzip.open(control / 'test.jsonl.gz', 'rt') as a, gzip.open(paired / 'test.jsonl.gz', 'rt') as b:
         changes = np.zeros((2, 2), dtype=int)
@@ -47,4 +53,6 @@ def compare(out):
 if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('out', type=Path)
-    compare(parser.parse_args().out)
+    parser.add_argument('--treatment',default='paired')
+    args=parser.parse_args()
+    compare(args.out,args.treatment)

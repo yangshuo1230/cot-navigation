@@ -4,6 +4,7 @@ import numpy as np
 from parent_return_ab import ParentEpisode, audited, collect_cases, parent_state
 from dfs_warm_rl import Episode, Query, state
 from parent_history import history_pair
+from parent_return_ab import single_child_returns
 
 
 tok=SimpleNamespace(yes=50,no=51)
@@ -86,3 +87,19 @@ def test_history_decision_pair():
         assert a.stack==b.stack and a.actions[-2:]==b.actions[-2:]
         lengths.add(len(a.actions)>=len(b.actions))
     assert lengths=={True,False}
+
+
+def test_single_child_return_replays_from_both_query_labels():
+    rng=np.random.default_rng(311)
+    for goal in (5,6):
+        q=graph(goal)
+        cases=[row for _ in range(20) for row in single_child_returns(q,tok,rng)]
+        assert cases
+        for _,history,legal,_ in cases:
+            e=ParentEpisode(q)
+            for token in history:
+                kind,allowed=parent_state(e,tok)
+                assert token in allowed
+                e.take(token,tok)
+            assert kind=='return' and parent_state(e,tok)==('return',legal)
+            assert legal=={e.stack[-2]} and q.adj[e.stack[-1]]=={history[-2]}

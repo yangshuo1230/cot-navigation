@@ -128,8 +128,72 @@ def render_cases(cases,parent):
     return [(q,e if parent else h,el if parent else il,k) for q,h,e,il,el,k in cases]
 
 
+def single_child_returns(q,tok,rng):
+    cases=collect_cases(q,tok,rng)
+    result=[]
+    for row in render_cases(cases['return_deep']+cases['exhaust_return'],True):
+        _,history,legal,_=row
+        # On a DAG the preceding token is the child exactly when we just popped it.
+        if len(history)>=2 and q.adj[history[-1]]=={history[-2]}:
+            result.append((q,history,legal,'single_child_return'))
+    return result
+
+
+def replace_return_rows(pairs,sampler,count):
+    result=list(pairs)
+    for i in range(count):
+        candidates=[]
+        while not candidates:
+            q=sampler.question(int(sampler.rng.integers(2)))
+            candidates=single_child_returns(q,sampler.tok,sampler.rng)
+        result[i]=(pairs[i][0],candidates[int(sampler.rng.integers(len(candidates)))])
+    return result
+
+
+def fixed_return_panel(directories,split,store,tok):
+    # Both new policies see the same union of prefixes from the old policies.
+    cases={}
+    for directory in directories:
+        step=json.loads((directory/'complete.json').read_text())['step']
+        name=f'val_{step}' if split=='val' else 'test'
+        with gzip.open(directory/(name+'.jsonl.gz'),'rt') as trace:
+            for line in trace:
+                i,_,actions,_,_=json.loads(line)
+                q=query(store,i,tok)
+                if not branching_negative(q):
+                    continue
+                ep=ParentEpisode(q)
+                popped=False
+                for a in actions:
+                    kind,legal=parent_state(ep,tok)
+                    names=[]
+                    if popped and kind=='return' and ep.stack[-2]!=q.src:
+                        names.append('fixed_repeat_internal')
+                        if len(q.adj[ep.stack[-1]])==1:
+                            names.append('fixed_single_internal')
+                    if popped and kind=='edge':
+                        names.append('fixed_after_return')
+                    for key in names:
+                        cases[i,tuple(ep.actions),key]=(q,ep.actions.copy(),legal,key)
+                    popped=kind=='return' and a in legal
+                    ep.take(a,tok)
+    return list(cases.values())
+
+
 @torch.no_grad()
-def evaluate(model,qs,cases,tok,parent,out):
+def score_probes(model,probs,tok):
+    total=Counter();correct=Counter()
+    for j in range(0,len(probs),48):
+        part=probs[j:j+48];lp,mask=probe_logp(model,part,tok)
+        hits=mask.gather(1,lp.argmax(1,keepdim=True)).flatten().tolist()
+        for probe,hit in zip(part,hits):
+            key='probe_'+probe[-1]
+            total[key]+=1;correct[key]+=int(hit)
+    return {k:dict(n=n,correct=correct[k],rate=correct[k]/n) for k,n in total.items()}
+
+
+@torch.no_grad()
+def evaluate(model,qs,cases,tok,parent,out,fixed_cases=()):
     cls=ParentEpisode if parent else Episode
     metric=Counter();good=Counter()
     def record(name,ok):
@@ -157,13 +221,10 @@ def evaluate(model,qs,cases,tok,parent,out):
                     run=run+1 if parent and kind=='return' and ok else 0
                     replay.take(a,tok)
                 f.write(json.dumps([q.index,q.label,e.actions,e.error,e.success])+'\n')
-    probs=render_cases(cases,parent)
-    for j in range(0,len(probs),48):
-        part=probs[j:j+48];lp,mask=probe_logp(model,part,tok)
-        hits=mask.gather(1,lp.argmax(1,keepdim=True)).flatten().tolist()
-        for probe,hit in zip(part,hits):
-            record('probe_'+probe[-1],hit)
-    return {k:dict(n=n,correct=good[k],rate=good[k]/n) for k,n in metric.items()}
+    metrics={k:dict(n=n,correct=good[k],rate=good[k]/n) for k,n in metric.items()}
+    metrics.update(score_probes(model,render_cases(cases,parent),tok))
+    metrics.update(score_probes(model,fixed_cases,tok))
+    return metrics
 
 
 def run(args):
@@ -195,6 +256,8 @@ def run(args):
         del saved
     if args.history_pairs and not (parent and args.resume_from):
         raise ValueError('History pairs require a resumed direct-parent run')
+    if args.single_child_returns and not args.history_pairs:
+        raise ValueError('Single-child replacements require history pairs')
     train=Sampler(store,'train',tok,args.seed,True)
     pair_train=Sampler(store,'train',tok,args.seed,True) if args.history_pairs else None
     graphs=Graphs(LOOKUP/'n16_train.npz',tok)
@@ -202,6 +265,12 @@ def run(args):
         sampler=Sampler(store,split,tok,981+(split=='test'),False)
         return [query(store,int(i),tok) for i in store.indices(split)],sample_cases(sampler,96)
     val=panel('val'); digest=hashlib.sha256()
+    fixed_val=fixed_test=()
+    if args.reference_runs:
+        if not (parent and args.resume_from):
+            raise ValueError('The fixed return panels require a resumed parent run')
+        fixed_val,fixed_test=[fixed_return_panel(args.reference_runs,split,store,tok) for split in ('val','test')]
+        atomic_json(out/'initial_fixed_test.json',score_probes(model,fixed_test,tok))
     if args.resume_from:
         pair_val,pair_test=[sample_pairs(Sampler(store,split,tok,seed,False),256)
                             for split,seed in [('val',7161),('test',7162)]]
@@ -215,6 +284,9 @@ def run(args):
     if args.resume_from:
         cfg.update(resume_from=str(args.resume_from),resume_sha=hashlib.sha256(args.resume_from.read_bytes()).hexdigest(),
                    initial_step=initial_step,optimizer='restored AdamW',history_pairs_per_update=8 if args.history_pairs else 0)
+        cfg.update(single_child_replacements=args.single_child_returns,
+                   intact_pairs_per_update=cfg['history_pairs_per_update']-args.single_child_returns,
+                   reference_runs=[str(d) for d in args.reference_runs or ()])
     atomic_json(out/'config.json',cfg)
     start=time.monotonic();n_tokens=0;success_sum=0
     for step in range(initial_step,args.steps+1):
@@ -232,6 +304,8 @@ def run(args):
             if pair_train is not None:
                 pair_train.rng=np.random.default_rng([args.seed,step,7160])
                 matched=sample_pairs(pair_train,8)
+                if args.single_child_returns:
+                    matched=replace_return_rows(matched,pair_train,args.single_child_returns)
                 p=[probe for i,probe in enumerate(p) if i%4<2]+[row for pair in matched for row in pair]
             lp,mask=probe_logp(model,p,tok)
             with torch.no_grad():
@@ -252,7 +326,7 @@ def run(args):
             opt.step();n_tokens+=sum(len(e.actions) for e in eps)
             success_sum+=sum(e.success for e in eps)
         if step-initial_step in (0,250,500) or step%1000==0 or step==args.steps:
-            metrics=evaluate(model,*val,tok,parent,out/f'val_{step}')
+            metrics=evaluate(model,*val,tok,parent,out/f'val_{step}',fixed_val)
             if args.resume_from:
                 metrics.update(pair_metrics(model,pair_val,tok))
             atomic_json(out/f'val_{step}.json',dict(metrics=metrics,step=step,elapsed=time.monotonic()-start,
@@ -263,7 +337,7 @@ def run(args):
                 torch.save(dict(model=model.state_dict(),optimizer=opt.state_dict(),step=step,
                                 torch_rng=torch.cuda.get_rng_state(),config=cfg),tmp)
                 tmp.replace(out/f'step_{step}.pt')
-    test=evaluate(model,*panel('test'),tok,parent,out/'test')
+    test=evaluate(model,*panel('test'),tok,parent,out/'test',fixed_test)
     if args.resume_from:
         test.update(pair_metrics(model,pair_test,tok))
     lookup=lookup_eval(model,make_eval(LOOKUP,'test',tok,20261202),tok)
@@ -279,4 +353,6 @@ if __name__=='__main__':
     parser.add_argument('--seed',type=int,default=9117)
     parser.add_argument('--resume-from',type=Path)
     parser.add_argument('--history-pairs',action='store_true')
+    parser.add_argument('--single-child-returns',type=int,choices=range(9),default=0)
+    parser.add_argument('--reference-runs',type=Path,nargs=2)
     run(parser.parse_args())
