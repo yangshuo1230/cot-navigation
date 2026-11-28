@@ -1,5 +1,6 @@
 """Matched autonomous N64 frontier training and direct supervised reference."""
 import argparse
+from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
@@ -15,6 +16,28 @@ from frontier_factorial import TrainEpisode
 from dfs_warm_rl import device_rows
 
 ROOT=Path('outputs/frontier_n64_goal')
+
+
+def paired_goal_probes(probes, rng):
+    eligible=[]
+    for i,(q,h,legal,_) in enumerate(probes):
+        if h and q.dst not in legal and len(q.adj[h[-1]] & legal)>=2:
+            eligible.append(i)
+    count=min(6,len(eligible))
+    selected=rng.choice(eligible,count,replace=False).tolist()
+    # Preserve the original (reachable but currently unavailable) goal in every
+    # selected row. Use two other expansion slots for the two legal goals.
+    slots=[i for i,(_,h,_,_) in enumerate(probes) if h and i not in selected]
+    slots=iter(rng.choice(slots,2*count,replace=False).tolist())
+    result=probes.copy()
+    for i in selected:
+        q,h,legal,kind=probes[i]
+        assert q.prompt[-2]==q.dst and q.dst not in h
+        for goal in rng.choice(sorted(q.adj[h[-1]] & legal),2,replace=False):
+            goal=int(goal)
+            changed=replace(q,dst=goal,prompt=q.prompt[:-2]+[goal,q.prompt[-1]])
+            result[next(slots)]=(changed,h,legal,kind)
+    return result
 
 
 def shortest_trace(q,rng):
@@ -77,9 +100,11 @@ def main(arm,steps):
                 full_backward(model,qs,eps,tok,8,rewards=[terminal_reward(e) for e in eps])
                 probes=[(q,[],{q.src},'copy') if j<4 else reference_probe(q,rng,tok,max_expansions=15)
                         for j,q in enumerate(qs)]
+                if arm=='rl_paired_goals':
+                    probes=paired_goal_probes(probes,rng)
+                pair=arm in ('rl_goal_pair','rl_paired_goals')
                 local_backward(model,probes,tok,normalize_success=arm=='rl_normalized',
-                               credit_arrival=arm in ('rl_local_arrival','rl_goal_pair'),
-                               goal_pair=arm=='rl_goal_pair')
+                               credit_arrival=arm=='rl_local_arrival' or pair,goal_pair=pair)
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step()
         if step in (0,100,500,steps) or step%1000==0:
@@ -106,7 +131,7 @@ def main(arm,steps):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('arm',choices=('direct_sft','rl_original','rl_normalized','rl_local_arrival','rl_goal_pair'))
+    parser.add_argument('arm',choices=('direct_sft','rl_original','rl_normalized','rl_local_arrival','rl_goal_pair','rl_paired_goals'))
     parser.add_argument('--steps',type=int,default=24000)
     args=parser.parse_args()
     main(args.arm,args.steps)
