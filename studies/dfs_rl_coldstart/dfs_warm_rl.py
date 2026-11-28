@@ -137,6 +137,40 @@ class Sampler:
                         (empty,history,{self.tok.no},'no'),
                         (leaf,[],{leaf.src},'copy')]
 
+    def sibling_pair(self,max_size):
+        while True:
+            q=self.question(int(self.rng.integers(2)))
+            adj=q.adj
+            parents=[p for p in adj if len(adj[p])==2]
+            for p in self.rng.permutation(parents).tolist():
+                a,b=sorted(adj[p])
+                def traverse(v):
+                    seq=[]; seen=set()
+                    def visit(u):
+                        seq.append(u);seen.add(u)
+                        for w in self.rng.permutation(sorted(adj[u])).tolist():
+                            if w not in seen:
+                                visit(w)
+                    visit(v)
+                    return seq
+                left,right=traverse(a),traverse(b)
+                if max(len(left),len(right))>max_size or b in left or a in right:
+                    continue
+                chain=[p]
+                for _ in range(int(self.rng.integers(4))):
+                    preds=[u for u in adj if chain[0] in adj[u]]
+                    if not preds:
+                        break
+                    chain.insert(0,int(self.rng.choice(preds)))
+                targets=sorted(set(adj)-set(left+right+chain))
+                if not targets:
+                    continue
+                goal=int(self.rng.choice(targets))
+                prompt=q.prompt.copy()
+                prompt[-3:-1]=[chain[0],goal]
+                query_pair=Query(q.index,prompt,q.actions,adj,chain[0],goal,int(goal in traverse(chain[0])))
+                return [(query_pair,chain+left,{b},'backtrack'),(query_pair,chain+right,{a},'backtrack')]
+
 
 def relabel(q,names):
     mapping=dict(zip(q.actions[:-2],names))
@@ -391,6 +425,10 @@ def main(args):
             p=[train.probe(kind) for kind,n in counts.items() for _ in range(n)]
         for _ in range(args.return_pairs):
             p.extend(train.return_cases())
+        if args.sibling_pairs:
+            max_size=1 if updates<2000 else (3 if updates<4000 else 16)
+            for _ in range(args.sibling_pairs):
+                p.extend(train.sibling_pair(max_size))
         lp,mask=probe_logp(model,p,tok)
         mix=torch.tensor([args.epsilon if z[-1] in mix_kinds else 0. for z in p],device='cuda')[:,None]
         if args.probe_temperature != 1 or args.answer_bias:
@@ -475,6 +513,7 @@ if __name__=='__main__':
     parser.add_argument('--error-probes',action='store_true')
     parser.add_argument('--paired-probes',action='store_true')
     parser.add_argument('--return-pairs',type=int,default=0)
+    parser.add_argument('--sibling-pairs',type=int,default=0)
     parser.add_argument('--probe-draws',type=int)
     parser.add_argument('--log-success',action='store_true')
     parser.add_argument('--all-probe-exploration',action='store_true')
