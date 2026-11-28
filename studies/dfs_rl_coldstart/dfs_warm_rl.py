@@ -12,7 +12,7 @@ import numpy as np
 import torch
 
 from continue_rl import atomic_json, next_logp, objective
-from lookup_sft import evaluate as lookup_eval, make_eval
+from lookup_sft import Graphs, action_logp, evaluate as lookup_eval, make_eval
 from pilot import ContextStore, Episode, Query, Tokenizer, TransformerLM, query, validate_nodes
 
 
@@ -54,15 +54,21 @@ class Sampler:
         while True:
             label = int(self.rng.integers(2)) if kind not in ('yes','no') else int(kind=='yes')
             e = Episode(self.question(label))
+            candidates=[]
             while True:
                 where, legal = state(e,self.tok)
                 if where == kind:
-                    return e.q, list(e.actions), legal, kind
+                    item=e.q, list(e.actions), legal, kind
+                    if kind!='edge':
+                        return item
+                    candidates.append(item)
                 if where in ('yes','no'):
                     break
                 action = int(self.rng.choice(sorted(legal)))
                 e.take(action,self.tok)
                 assert not e.error
+            if candidates:
+                return candidates[int(self.rng.integers(len(candidates)))]
 
 
 def device_rows(rows):
@@ -203,6 +209,13 @@ def main(args):
         opt.load_state_dict(ck['optimizer'])
         opt.param_groups[0]['lr']=args.lr
     train=Sampler(store,'train',tok,args.seed,True)
+    counts=dict(zip(KINDS,(8,8,8,8))) if not args.edge_probes else dict(copy=6,backtrack=8,yes=5,no=5,edge=8)
+    if args.anchor:
+        teacher=TransformerLM(len(tok),6,1,128,512,4096,dropout=0).cuda().eval()
+        teacher.load_state_dict(torch.load(args.anchor,map_location='cpu',weights_only=False)['model'])
+        teacher.requires_grad_(False)
+        anchor_graphs=Graphs(LOOKUP/'n16_train.npz',tok)
+        anchor_rng=np.random.default_rng(args.seed+1)
     split='test' if args.test else 'val'
     panel=Sampler(store,split,tok,517+int(args.test),False)
     probes=[panel.probe(kind) for kind in KINDS for _ in range(128)]
@@ -225,7 +238,7 @@ def main(args):
         eps=episodes(model,full,args.k,tok)
         opt.zero_grad(set_to_none=True)
         mixed=full_backward(model,full,eps,tok,args.k)
-        p=[train.probe(kind) for kind in KINDS for _ in range(8)]
+        p=[train.probe(kind) for kind,n in counts.items() for _ in range(n)]
         lp,mask=probe_logp(model,p,tok)
         mix=torch.tensor([args.epsilon if z[-1] in mix_kinds else 0. for z in p],device='cuda')[:,None]
         if args.probe_temperature != 1 or args.answer_bias:
@@ -241,15 +254,25 @@ def main(args):
         r=mask.gather(1,choices).float()
         loss,informative=objective(behavior.gather(1,choices).flatten(),r)
         (.5*loss).backward()
-        if not (mixed or informative.any()):
+        if args.anchor:
+            hops=int(anchor_rng.choice([0,0,0,1,2,3]))
+            ids=anchor_rng.choice(anchor_graphs.pools[hops],32,replace=False)
+            x,nodes,_=anchor_graphs.batch(ids,hops,anchor_rng,True)
+            with torch.no_grad():
+                ref=action_logp(teacher,x,nodes,tok)
+            cur=action_logp(model,x,nodes,tok)
+            kl=(ref.exp()*(ref-cur)).sum(1).mean()
+            (args.anchor_weight*kl).backward()
+            hist['anchor_kl']+=float(kl.detach())
+        if not (args.anchor or mixed or informative.any()):
             continue
         torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
         opt.step()
         updates+=1
         hist['mixed_full']+=mixed
         hist['sample_full_success']+=sum(e.success for e in eps)/len(eps)
-        for j,kind in enumerate(KINDS):
-            hist['mixed_'+kind]+=float(informative[j*8:(j+1)*8].float().mean())
+        for (kind,n),part in zip(counts.items(),informative.split(list(counts.values()))):
+            hist['mixed_'+kind]+=float(part.float().mean())
         if updates%100==0:
             with (path/'training.jsonl').open('a') as f:
                 f.write(json.dumps(dict(updates=updates,batches=batches,elapsed=time.monotonic()-ticks,
@@ -281,6 +304,9 @@ if __name__=='__main__':
     parser.add_argument('--probe-temperature',type=float,default=1.)
     parser.add_argument('--answer-bias',type=float,default=0.)
     parser.add_argument('--bias-decay',type=int,default=1500)
+    parser.add_argument('--edge-probes',action='store_true')
+    parser.add_argument('--anchor',type=Path)
+    parser.add_argument('--anchor-weight',type=float,default=.35)
     parser.add_argument('--k',type=int,default=8)
     parser.add_argument('--fresh-opt',action='store_true')
     parser.add_argument('--test',action='store_true')
