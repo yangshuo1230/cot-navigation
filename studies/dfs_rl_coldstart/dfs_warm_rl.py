@@ -45,11 +45,7 @@ class Sampler:
         q = query(self.store, int(self.rng.choice(self.pools[label])), self.tok)
         if not self.rename:
             return q
-        names = q.actions[:-2]
-        mapping = dict(zip(names, self.rng.permutation(names).tolist()))
-        return Query(q.index, [mapping.get(v,v) for v in q.prompt], q.actions,
-                     {mapping[u]:{mapping[v] for v in vs} for u,vs in q.adj.items()},
-                     mapping[q.src], mapping[q.dst], q.label)
+        return relabel(q,self.rng.permutation(q.actions[:-2]).tolist())
 
     def probe(self, kind):
         while True:
@@ -70,6 +66,13 @@ class Sampler:
                 assert not e.error
             if candidates:
                 return candidates[int(self.rng.integers(len(candidates)))]
+
+
+def relabel(q,names):
+    mapping=dict(zip(q.actions[:-2],names))
+    return Query(q.index,[mapping.get(v,v) for v in q.prompt],q.actions,
+                 {mapping[u]:{mapping[v] for v in vs} for u,vs in q.adj.items()},
+                 mapping[q.src],mapping[q.dst],q.label)
 
 
 def device_rows(rows):
@@ -263,6 +266,27 @@ def main(args):
     lookup=make_eval(LOOKUP,split,tok,20261202 if args.test else 20261201)
     base=assess(model,qs,probes,lookup,tok,args.k,path/'step_0')
     if args.test:
+        # One full node derangement per graph, shared across that graph's queries.
+        rng=np.random.default_rng(914)
+        graph_maps={}
+        renamed=[]
+        for q in qs:
+            gid=int(store.arrays['graph_id'][q.index])
+            if gid not in graph_maps:
+                order=rng.permutation(16)
+                p=np.empty(16,dtype=int)
+                p[order]=np.roll(order,1)
+                graph_maps[gid]=p
+            renamed.append(relabel(q,[q.actions[j] for j in graph_maps[gid]]))
+        alt=[]
+        for i in range(0,len(qs),32):
+            alt.extend(episodes(model,renamed[i:i+32],1,tok,True))
+        with gzip.open(str(path/'step_0.jsonl.gz'),'rt') as f:
+            original=[json.loads(line) for line in f]
+        assert all(e.q.index==r[0] for e,r in zip(alt,original))
+        counterfactual=dict(natural=natural_metrics(alt,tok),both=sum(e.success and r[-1] for e,r in zip(alt,original)),
+                            n=len(qs),seed=914,source_sha256=hashlib.sha256(args.source.read_bytes()).hexdigest())
+        atomic_json(path/'renamed_test.json',counterfactual)
         return
     mix_kinds=[kind for kind in KINDS if base['probes'][kind]['all_wrong']>.95]
     config=dict(vars(args),data_fingerprint=store.fingerprint,source_hash=hashlib.sha256(args.source.read_bytes()).hexdigest(),
