@@ -314,7 +314,8 @@ def main(args):
                             n=len(qs),seed=914,source_sha256=hashlib.sha256(args.source.read_bytes()).hexdigest())
         atomic_json(path/'renamed_test.json',counterfactual)
         return
-    mix_kinds=[kind for kind in KINDS if base['probes'][kind]['all_wrong']>.95]
+    mix_kinds=list((*KINDS,'edge')) if args.all_probe_exploration else [
+        kind for kind in KINDS if base['probes'][kind]['all_wrong']>.95]
     config=dict(vars(args),data_fingerprint=store.fingerprint,source_hash=hashlib.sha256(args.source.read_bytes()).hexdigest(),
                 git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),mix_kinds=mix_kinds)
     atomic_json(path/'config.json',json.loads(json.dumps(config,default=str)))
@@ -355,9 +356,20 @@ def main(args):
         else:
             proposal=lp
         behavior=((1-mix)*proposal.exp()+mix/18).log()
-        choices=behavior.detach().exp().multinomial(args.k,replacement=True)
+        choices=behavior.detach().exp().multinomial(args.probe_draws or args.k,replacement=True)
         r=mask.gather(1,choices).float()
-        loss,informative=objective(behavior.gather(1,choices).flatten(),r)
+        if args.log_success:
+            # Self-normalized importance estimate of grad log E_pi[verifier reward].
+            # Only sampled binary rewards enter; unsampled legal actions are not targets.
+            selected=lp.gather(1,choices)
+            with torch.no_grad():
+                log_w=(selected-behavior.gather(1,choices)).masked_fill(r==0,-torch.inf)
+                informative=r.bool().any(1)
+                w=torch.zeros_like(log_w)
+                w[informative]=log_w[informative].softmax(1)
+            loss=-(w*selected).sum(1).mean()
+        else:
+            loss,informative=objective(behavior.gather(1,choices).flatten(),r)
         (.5*loss).backward()
         if args.anchor:
             hops=int(anchor_rng.choice([0,0,0,1,2,3]))
@@ -379,7 +391,8 @@ def main(args):
         for kind in (*KINDS,'edge'):
             indices=[i for i,z in enumerate(p) if z[-1]==kind]
             if indices:
-                hist['mixed_'+kind]+=float(informative[indices].float().mean())
+                hist['mixed_'+kind]+=float((r[indices].amax(1)!=r[indices].amin(1)).float().mean())
+                hist['any_hit_'+kind]+=float(r[indices].amax(1).mean())
                 hist['queries_'+kind]+=len(indices)
         if updates%100==0:
             with (path/'training.jsonl').open('a') as f:
@@ -415,6 +428,9 @@ if __name__=='__main__':
     parser.add_argument('--edge-probes',action='store_true')
     parser.add_argument('--error-probes',action='store_true')
     parser.add_argument('--paired-probes',action='store_true')
+    parser.add_argument('--probe-draws',type=int)
+    parser.add_argument('--log-success',action='store_true')
+    parser.add_argument('--all-probe-exploration',action='store_true')
     parser.add_argument('--anchor',type=Path)
     parser.add_argument('--anchor-weight',type=float,default=.35)
     parser.add_argument('--k',type=int,default=8)
