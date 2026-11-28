@@ -31,7 +31,7 @@ class Query:
 
 def query(store, i, tok):
     nodes = store.node_vocab_ids(i, tok)
-    assert len(nodes) == 16 and len(set(nodes)) == 16
+    assert len(nodes) == store.arrays['node_token'].shape[1] == len(set(nodes))
     a = store.arrays
     edges = list(zip(a['edge_src'][i].tolist(), a['edge_dst'][i].tolist()))
     s, t = int(a['s_topo'][i]), int(a['t_topo'][i])

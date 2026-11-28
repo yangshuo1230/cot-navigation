@@ -20,7 +20,7 @@ DISCOUNT = .9
 
 
 def nodes_only(q):
-    assert q.label == 1 and len(q.actions) == 18
+    assert q.label == 1 and len(q.actions) == len(q.adj) + 2
     return replace(q, actions=q.actions[:-2])
 
 
@@ -50,14 +50,17 @@ def terminal_reward(ep):
     return 2 * DISCOUNT ** max(0, len(ep.actions) - 2) if ep.success else 0.
 
 
-def reference_probe(q, rng, tok):
+def reference_probe(q, rng, tok, dead_only=False, max_expansions=None):
     ep = FrontierEpisode(q)
     ep.take(q.src, tok)
     choices = []
-    while not ep.success:
-        choices.append((q, ep.actions.copy(), ep.legal, 'expand'))
+    while not ep.success and (max_expansions is None or len(ep.actions)<=max_expansions):
+        if not dead_only or not (q.adj[ep.actions[-1]] - ep.seen):
+            choices.append((q, ep.actions.copy(), ep.legal, 'expand'))
         ep.take(int(rng.choice(sorted(ep.legal))), tok)
     if not choices:
+        if dead_only:
+            return None
         return q, [], {q.src}, 'copy'
     return choices[int(rng.integers(len(choices)))]
 
@@ -100,6 +103,8 @@ def random_arrivals(q):
 
 def summarize(qs, arrivals):
     results = {}
+    size=arrivals.shape[1]
+    budgets=sorted(set(BUDGETS) | {size-1})
     groups = {'all': np.ones(len(qs), dtype=bool),
               'multi_hop': np.array([q.dst != q.src and q.dst not in q.adj[q.src] for q in qs])}
     for name, mask in groups.items():
@@ -108,9 +113,9 @@ def summarize(qs, arrivals):
         p = arrivals[mask].mean(axis=0)
         hit = p.sum()
         cost = float(p @ np.arange(len(p)))
-        results[name] = dict(n=int(mask.sum()), reach={b:float(p[:b+1].sum()) for b in BUDGETS},
+        results[name] = dict(n=int(mask.sum()), reach={b:float(p[:b+1].sum()) for b in budgets},
                              mean_steps_on_success=cost/hit if hit else None,
-                             mean_steps_failure_as_16=cost + 16 * max(0., 1-hit))
+                             **{f'mean_steps_failure_as_{size}':cost + size * max(0., 1-hit)})
     return results
 
 
@@ -130,11 +135,12 @@ def compare_random(policy, baseline):
 
 @torch.no_grad()
 def evaluate(model, qs, tok):
-    arrivals = np.zeros((len(qs),16))
+    size=len(qs[0].actions)
+    arrivals = np.zeros((len(qs),size))
     rows = []
     legal = attempts = starts = 0
     for off in range(0,len(qs),32):
-        batch = episodes(model, qs[off:off+32], 1, tok, True, FrontierEpisode, 16)
+        batch = episodes(model, qs[off:off+32], 1, tok, True, FrontierEpisode, size)
         for i, ep in enumerate(batch, off):
             n = len(ep.actions)-1
             starts += ep.start_correct
