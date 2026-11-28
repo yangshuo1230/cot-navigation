@@ -4,6 +4,7 @@ from dataclasses import replace
 import hashlib
 import json
 from pathlib import Path
+import shutil
 import time
 
 import numpy as np
@@ -70,8 +71,11 @@ def supervised(model,qs,rng):
     torch.nn.functional.cross_entropy(logits.transpose(1,2),y).backward()
 
 
-def main(arm,steps):
-    out=ROOT/arm
+def main(arm,steps,resume_step=0):
+    if not 0<=resume_step<steps:
+        raise ValueError('resume step must precede the requested endpoint')
+    parent=ROOT/arm
+    out=ROOT/f'{arm}_{steps}' if resume_step else parent
     out.mkdir(exist_ok=False)
     torch.set_num_threads(2)
     torch.manual_seed(9117)
@@ -87,8 +91,22 @@ def main(arm,steps):
     atomic_json(out/'config.json',dict(arm=arm,steps=steps,n=64,train_expansion_budget=15,seed=9117,
                 source_sha=hashlib.sha256(SOURCE.read_bytes()).hexdigest(),dataset=store.fingerprint))
     best=-1
+    if resume_step:
+        prev=json.loads((parent/'config.json').read_text())
+        cfg=json.loads((out/'config.json').read_text())
+        if prev!={**cfg,'steps':resume_step}:
+            raise ValueError('continuation settings differ from the parent run')
+        ck=torch.load(parent/f'step_{resume_step}.pt',map_location='cpu',weights_only=False)
+        assert ck['step']==resume_step
+        model.load_state_dict(ck['model'])
+        opt.load_state_dict(ck['optimizer'])
+        torch.cuda.set_rng_state(ck['rng'])
+        shutil.copyfile(parent/'best.pt',out/'best.pt')
+        best=max(json.loads(p.read_text())['metrics']['multi_hop']['reach']['15']
+                 for p in parent.glob('val_*.json'))
+        atomic_json(out/'config.json',{**cfg,'resume_step':resume_step,'parent':str(parent)})
     t0=time.monotonic()
-    for step in range(steps+1):
+    for step in range(resume_step+1 if resume_step else 0,steps+1):
         if step:
             rng=train.rng=np.random.default_rng([9117,step])
             qs=[nodes_only(train.question(1)) for _ in range(32)]
@@ -133,5 +151,6 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('arm',choices=('direct_sft','rl_original','rl_normalized','rl_local_arrival','rl_goal_pair','rl_paired_goals'))
     parser.add_argument('--steps',type=int,default=24000)
+    parser.add_argument('--resume-step',type=int,default=0)
     args=parser.parse_args()
-    main(args.arm,args.steps)
+    main(args.arm,args.steps,args.resume_step)

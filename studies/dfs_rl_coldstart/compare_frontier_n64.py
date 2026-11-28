@@ -8,11 +8,11 @@ import numpy as np
 from frontier_n64_goal import ROOT
 from frontier_rl import ContextStore, Tokenizer, eval_questions, FrontierEpisode, atomic_json
 
-def compare(rl_arm, name):
+def compare(rl_arm, name, reference='direct_sft'):
     store=ContextStore(ROOT/'hard_n64')
     tok=Tokenizer(256,enable_stop=True)
     qs=eval_questions(store,'test',tok)
-    arms=('direct_sft',rl_arm)
+    arms=(reference,rl_arm)
     cuts=(2,4,8,15,63)
     values={}
     metadata={}
@@ -38,7 +38,7 @@ def compare(rl_arm, name):
     for group,keep in [('all',np.ones(len(qs),bool)),('multi_hop',np.array([q.dst not in q.adj[q.src] and q.src!=q.dst for q in qs]))]:
         ids=np.array([store.arrays['graph_id'][q.index] for q in qs])[keep]
         unique,inv=np.unique(ids,return_inverse=True)
-        diff=(values[rl_arm]-values['direct_sft'])[keep]
+        diff=(values[rl_arm]-values[reference])[keep]
         by_graph=np.zeros((len(unique),len(cuts)))
         np.add.at(by_graph,inv,diff)
         draws=np.random.default_rng(117).multinomial(len(unique),np.full(len(unique),1/len(unique)),size=10000)
@@ -53,4 +53,4 @@ def compare(rl_arm, name):
 
 if __name__=='__main__':
     for phase in ('final','best'):
-        compare(sys.argv[1],phase)
+        compare(sys.argv[1],phase,*sys.argv[2:])
