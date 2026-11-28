@@ -96,12 +96,15 @@ def local_backward(model, probes, tok, normalize_success=False, credit_arrival=F
                                      for _, h, _, _ in probes])
             arrived = (actions == goals[:, None]) & legal.gather(1, actions)
             reward = reward + arrived * bonuses[:, None]
-            assert not normalize_success
         log_ratio = (lp - proposal.log()).gather(1, actions)
         if normalize_success:
             # Sampled estimator for grad log P(positive reward). No successful
             # proposal means no local update for that row.
             positive = reward > 0
+            if credit_arrival:
+                # If the rollout sample contains a successful arrival, its
+                # terminal bonus ranks it ahead of every ordinary legal move.
+                positive &= reward == reward.max(1, keepdim=True).values
             active = positive.any(1)
             weights = torch.zeros_like(log_ratio)
             weights[active] = log_ratio[active].masked_fill(~positive[active], -torch.inf).softmax(1)

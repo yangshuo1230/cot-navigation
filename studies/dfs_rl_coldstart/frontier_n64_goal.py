@@ -132,8 +132,8 @@ def main(arm,steps,resume_step=0):
                 if arm=='rl_paired_goals':
                     probes=paired_goal_probes(probes,rng)
                 pair=arm in ('rl_goal_pair','rl_paired_goals')
-                local_backward(model,probes,tok,normalize_success=arm=='rl_normalized',
-                               credit_arrival=arm=='rl_local_arrival' or pair,goal_pair=pair)
+                local_backward(model,probes,tok,normalize_success=arm in ('rl_normalized','rl_best_reward'),
+                               credit_arrival=arm in ('rl_local_arrival','rl_best_reward') or pair,goal_pair=pair)
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step()
         if step in (0,100,500,steps) or step%1000==0:
@@ -160,7 +160,7 @@ def main(arm,steps,resume_step=0):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('arm',choices=('direct_sft','rl_original','rl_normalized','rl_local_arrival','rl_goal_pair','rl_paired_goals'))
+    parser.add_argument('arm',choices=('direct_sft','rl_original','rl_normalized','rl_local_arrival','rl_goal_pair','rl_paired_goals','rl_best_reward'))
     parser.add_argument('--steps',type=int,default=24000)
     parser.add_argument('--resume-step',type=int,default=0)
     args=parser.parse_args()
