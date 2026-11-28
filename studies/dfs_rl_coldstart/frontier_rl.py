@@ -65,12 +65,21 @@ def reference_probe(q, rng, tok, dead_only=False, max_expansions=None):
     return choices[int(rng.integers(len(choices)))]
 
 
-def local_backward(model, probes, tok, normalize_success=False):
+def local_backward(model, probes, tok, normalize_success=False, credit_arrival=False):
     lp, legal = probe_logp(model, probes, tok)
     with torch.no_grad():
         proposal = .5 * lp.exp() + .5 / lp.size(1)
         actions = proposal.multinomial(64, replacement=True)
         reward = 2 * legal.gather(1, actions).float() - 1
+        if credit_arrival:
+            # Apply the trajectory's existing arrival reward to sampled probe
+            # actions that immediately finish a legal expansion.
+            goals = actions.new_tensor([q.actions.index(q.dst) for q, _, _, _ in probes])
+            bonuses = lp.new_tensor([2 * DISCOUNT ** (len(h)-1) if h else 0
+                                     for _, h, _, _ in probes])
+            arrived = (actions == goals[:, None]) & legal.gather(1, actions)
+            reward = reward + arrived * bonuses[:, None]
+            assert not normalize_success
         log_ratio = (lp - proposal.log()).gather(1, actions)
         if normalize_success:
             # Sampled estimator for grad log P(positive reward). No successful
