@@ -6,6 +6,7 @@ import json
 import subprocess
 import time
 from collections import Counter
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -154,10 +155,27 @@ def probe_metrics(model, probes, tok, k):
     return result
 
 
+def branching_negative(q):
+    if q.label:
+        return False
+    reached=set()
+    @lru_cache(None)
+    def longest(u):
+        reached.add(u)
+        return 1+max((longest(v) for v in q.adj[u]),default=0)
+    length=longest(q.src)
+    # In a DAG, visiting more reachable nodes than fit on any one path
+    # requires at least one implicit pop and a move into another branch.
+    return length<len(reached)
+
+
 def natural_metrics(eps,tok):
     out={}
     for label,rows in [('all',eps),('positive',[e for e in eps if e.q.label]),
-                       ('negative',[e for e in eps if not e.q.label])]:
+                       ('negative',[e for e in eps if not e.q.label]),
+                       ('forced_backtrack_negative',[e for e in eps if branching_negative(e.q)])]:
+        if not rows:
+            continue
         reach=Counter(); good=Counter(); errors=Counter()
         for e in rows:
             replay=Episode(e.q)
