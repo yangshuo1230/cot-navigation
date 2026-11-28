@@ -139,6 +139,28 @@ def full_backward(model, qs, eps, tok, k):
     return float((np.ptp(rewards,axis=1)>0).mean())
 
 
+def resample_errors(eps, n, tok, rng):
+    unique={}
+    for e in eps:
+        if e.error:
+            prefix=tuple(e.actions[:-1])
+            unique[e.q.index,tuple(e.q.prompt),prefix]=e
+    if not unique:
+        return []
+    failures=list(unique.values())
+    chosen=rng.choice(len(failures),min(n,len(failures)),replace=False)
+    result=[]
+    for i in chosen:
+        e=failures[i]
+        replay=Episode(e.q)
+        for a in e.actions[:-1]:
+            replay.take(a,tok)
+        kind,legal=state(replay,tok)
+        assert not replay.error and e.actions[-1] not in legal
+        result.append((e.q,replay.actions,legal,kind))
+    return result
+
+
 @torch.no_grad()
 def probe_metrics(model, probes, tok, k):
     result={}
@@ -256,7 +278,13 @@ def main(args):
         eps=episodes(model,full,args.k,tok)
         opt.zero_grad(set_to_none=True)
         mixed=full_backward(model,full,eps,tok,args.k)
-        p=[train.probe(kind) for kind,n in counts.items() for _ in range(n)]
+        if args.error_probes:
+            p=resample_errors(eps,16,tok,train.rng)
+            # Keep coverage of critical events even if full rollouts fail upstream.
+            for j in range(32-len(p)):
+                p.append(train.probe(('copy','backtrack','yes','no','edge')[j%5]))
+        else:
+            p=[train.probe(kind) for kind,n in counts.items() for _ in range(n)]
         lp,mask=probe_logp(model,p,tok)
         mix=torch.tensor([args.epsilon if z[-1] in mix_kinds else 0. for z in p],device='cuda')[:,None]
         if args.probe_temperature != 1 or args.answer_bias:
@@ -289,8 +317,11 @@ def main(args):
         updates+=1
         hist['mixed_full']+=mixed
         hist['sample_full_success']+=sum(e.success for e in eps)/len(eps)
-        for (kind,n),part in zip(counts.items(),informative.split(list(counts.values()))):
-            hist['mixed_'+kind]+=float(part.float().mean())
+        for kind in (*KINDS,'edge'):
+            indices=[i for i,z in enumerate(p) if z[-1]==kind]
+            if indices:
+                hist['mixed_'+kind]+=float(informative[indices].float().mean())
+                hist['queries_'+kind]+=len(indices)
         if updates%100==0:
             with (path/'training.jsonl').open('a') as f:
                 f.write(json.dumps(dict(updates=updates,batches=batches,elapsed=time.monotonic()-ticks,
@@ -323,6 +354,7 @@ if __name__=='__main__':
     parser.add_argument('--answer-bias',type=float,default=0.)
     parser.add_argument('--bias-decay',type=int,default=1500)
     parser.add_argument('--edge-probes',action='store_true')
+    parser.add_argument('--error-probes',action='store_true')
     parser.add_argument('--anchor',type=Path)
     parser.add_argument('--anchor-weight',type=float,default=.35)
     parser.add_argument('--k',type=int,default=8)
