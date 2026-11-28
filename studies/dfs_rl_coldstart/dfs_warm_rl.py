@@ -228,7 +228,15 @@ def main(args):
         p=[train.probe(kind) for kind in KINDS for _ in range(8)]
         lp,mask=probe_logp(model,p,tok)
         mix=torch.tensor([args.epsilon if z[-1] in mix_kinds else 0. for z in p],device='cuda')[:,None]
-        behavior=((1-mix)*lp.exp()+mix/18).log()
+        if args.probe_temperature != 1 or args.answer_bias:
+            # The prior treats YES and NO identically, without consulting the target.
+            # Applied to every probe (including copy and backtrack), never to full DFS.
+            prior=lp.new_zeros(18)
+            prior[-2:]=args.answer_bias*max(0.,1-updates/max(1,args.bias_decay))
+            proposal=(lp/args.probe_temperature+prior).log_softmax(1)
+        else:
+            proposal=lp
+        behavior=((1-mix)*proposal.exp()+mix/18).log()
         choices=behavior.detach().exp().multinomial(args.k,replacement=True)
         r=mask.gather(1,choices).float()
         loss,informative=objective(behavior.gather(1,choices).flatten(),r)
@@ -270,6 +278,9 @@ if __name__=='__main__':
     parser.add_argument('--seed',type=int,default=3117)
     parser.add_argument('--lr',type=float,default=3e-5)
     parser.add_argument('--epsilon',type=float,default=.1)
+    parser.add_argument('--probe-temperature',type=float,default=1.)
+    parser.add_argument('--answer-bias',type=float,default=0.)
+    parser.add_argument('--bias-decay',type=int,default=1500)
     parser.add_argument('--k',type=int,default=8)
     parser.add_argument('--fresh-opt',action='store_true')
     parser.add_argument('--test',action='store_true')
