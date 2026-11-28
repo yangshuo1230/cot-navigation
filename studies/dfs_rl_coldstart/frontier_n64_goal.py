@@ -19,6 +19,15 @@ from dfs_warm_rl import device_rows
 ROOT=Path('outputs/frontier_n64_goal')
 
 
+def validation_history(run):
+    while True:
+        yield from run.glob('val_*.json')
+        cfg=json.loads((run/'config.json').read_text())
+        if 'parent' not in cfg:
+            return
+        run=Path(cfg['parent'])
+
+
 def paired_goal_probes(probes, rng):
     eligible=[]
     for i,(q,h,legal,_) in enumerate(probes):
@@ -75,6 +84,8 @@ def main(arm,steps,resume_step=0):
     if not 0<=resume_step<steps:
         raise ValueError('resume step must precede the requested endpoint')
     parent=ROOT/arm
+    if resume_step and (ROOT/f'{arm}_{resume_step}'/'config.json').is_file():
+        parent=ROOT/f'{arm}_{resume_step}'
     out=ROOT/f'{arm}_{steps}' if resume_step else parent
     out.mkdir(exist_ok=False)
     torch.set_num_threads(2)
@@ -94,7 +105,7 @@ def main(arm,steps,resume_step=0):
     if resume_step:
         prev=json.loads((parent/'config.json').read_text())
         cfg=json.loads((out/'config.json').read_text())
-        if prev!={**cfg,'steps':resume_step}:
+        if {k:v for k,v in prev.items() if k not in ('parent','resume_step')}!={**cfg,'steps':resume_step}:
             raise ValueError('continuation settings differ from the parent run')
         ck=torch.load(parent/f'step_{resume_step}.pt',map_location='cpu',weights_only=False)
         assert ck['step']==resume_step
@@ -103,7 +114,7 @@ def main(arm,steps,resume_step=0):
         torch.cuda.set_rng_state(ck['rng'])
         shutil.copyfile(parent/'best.pt',out/'best.pt')
         best=max(json.loads(p.read_text())['metrics']['multi_hop']['reach']['15']
-                 for p in parent.glob('val_*.json'))
+                 for p in validation_history(parent))
         atomic_json(out/'config.json',{**cfg,'resume_step':resume_step,'parent':str(parent)})
     t0=time.monotonic()
     for step in range(resume_step+1 if resume_step else 0,steps+1):

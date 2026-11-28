@@ -1,12 +1,13 @@
 """Compare validation-selected N64 policies on a separate graph sample."""
 import hashlib
+import argparse
 import json
 from collections import deque
 
 import numpy as np
 import torch
 
-from frontier_n64_goal import ROOT
+from frontier_n64_goal import ROOT, validation_history
 from frontier_rl import ContextStore, Tokenizer, TransformerLM, atomic_json, eval_questions, evaluate
 
 
@@ -20,10 +21,7 @@ def select(arms):
         run = ROOT / arm
         cfg = read(run / 'config.json')
         assert (run / 'best_test.json').is_file() and (run / 'final_test.json').is_file()
-        paths = list(run.glob('val_*.json'))
-        if 'parent' in cfg:
-            paths.extend((ROOT / cfg['arm']).glob('val_*.json'))
-        records = [read(p) for p in paths]
+        records = [read(p) for p in validation_history(run)]
         best = max(records, key=lambda v: (v['metrics']['multi_hop']['reach']['15'], -v['step']))
         assert max(v['step'] for v in records) == cfg['steps']
         candidates.append(dict(arm=arm, step=best['step'], score=best['metrics']['multi_hop']['reach']['15'],
@@ -63,8 +61,8 @@ def summarize(times, ids, keep):
                          delta=float(diff[:, j].mean()), ci95=ci[:, j].tolist()) for j,b in enumerate(budgets)}
 
 
-def main():
-    out = ROOT / 'confirm_49173'
+def main(panel='confirm_49173'):
+    out = ROOT / panel
     plan = read(out / 'evaluation_plan.json')
     chosen = {k: select(plan[k]) for k in ('rl', 'sft')}
     assert chosen['rl']['init'] == chosen['sft']['init'] and chosen['rl']['dataset'] == chosen['sft']['dataset']
@@ -78,7 +76,7 @@ def main():
     store = ContextStore(out)
     tok = Tokenizer(256, enable_stop=True)
     qs = eval_questions(store, 'test', tok)
-    assert len(qs) == 4096 and store.fingerprint != chosen['rl']['dataset']
+    assert len(qs) == store.manifest['splits']['test']['count']//2 and store.fingerprint != chosen['rl']['dataset']
     ids = np.array([store.arrays['graph_id'][q.index] for q in qs])
     depths = np.array([distance(q) for q in qs])
     model = TransformerLM(len(tok),6,1,128,512,4096,dropout=0).cuda().eval()
@@ -97,4 +95,6 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--panel', default='confirm_49173')
+    main(parser.parse_args().panel)
