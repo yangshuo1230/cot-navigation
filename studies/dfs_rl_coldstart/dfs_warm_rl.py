@@ -67,6 +67,32 @@ class Sampler:
             if candidates:
                 return candidates[int(self.rng.integers(len(candidates)))]
 
+    def target_pair(self,kind):
+        while True:
+            q,h,legal,_=self.probe(kind)
+            if len(h)>1:
+                break
+        # A fresh target at the last visited node leaves all earlier moves valid.
+        prompt=q.prompt.copy()
+        assert prompt[-2]==q.dst and h[-1]!=q.dst
+        prompt[-2]=h[-1]
+        alt=Query(q.index,prompt,q.actions,q.adj,q.src,h[-1],1)
+        return [(q,h,legal,kind),(alt,h,{self.tok.yes},'yes')]
+
+    def exhaustion_pair(self):
+        while True:
+            e=Episode(self.question(0))
+            branches=[]
+            while True:
+                kind,legal=state(e,self.tok)
+                if kind=='no':
+                    break
+                if kind=='backtrack':
+                    branches.append((e.q,e.actions.copy(),legal,kind))
+                e.take(int(self.rng.choice(sorted(legal))),self.tok)
+            if branches:
+                return [branches[int(self.rng.integers(len(branches)))],(e.q,e.actions,legal,'no')]
+
 
 def relabel(q,names):
     mapping=dict(zip(q.actions[:-2],names))
@@ -302,7 +328,16 @@ def main(args):
         eps=episodes(model,full,args.k,tok)
         opt.zero_grad(set_to_none=True)
         mixed=full_backward(model,full,eps,tok,args.k)
-        if args.error_probes:
+        if args.paired_probes:
+            p=[]
+            for j in range(8):
+                p.extend(train.target_pair('edge' if j<4 else 'backtrack'))
+            for _ in range(4):
+                p.extend(train.exhaustion_pair())
+            p.extend(resample_errors(eps,8,tok,train.rng))
+            while len(p)<32:
+                p.append(train.probe('copy'))
+        elif args.error_probes:
             p=resample_errors(eps,16,tok,train.rng)
             # Keep coverage of critical events even if full rollouts fail upstream.
             for j in range(32-len(p)):
@@ -379,6 +414,7 @@ if __name__=='__main__':
     parser.add_argument('--bias-decay',type=int,default=1500)
     parser.add_argument('--edge-probes',action='store_true')
     parser.add_argument('--error-probes',action='store_true')
+    parser.add_argument('--paired-probes',action='store_true')
     parser.add_argument('--anchor',type=Path)
     parser.add_argument('--anchor-weight',type=float,default=.35)
     parser.add_argument('--k',type=int,default=8)
