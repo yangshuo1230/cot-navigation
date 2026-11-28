@@ -65,15 +65,25 @@ def reference_probe(q, rng, tok, dead_only=False, max_expansions=None):
     return choices[int(rng.integers(len(choices)))]
 
 
-def local_backward(model, probes, tok):
+def local_backward(model, probes, tok, normalize_success=False):
     lp, legal = probe_logp(model, probes, tok)
     with torch.no_grad():
         proposal = .5 * lp.exp() + .5 / lp.size(1)
         actions = proposal.multinomial(64, replacement=True)
         reward = 2 * legal.gather(1, actions).float() - 1
-        advantage = (reward - reward.mean(1, keepdim=True)) * (64 / 63)
-        ratio = (lp - proposal.log()).gather(1, actions).exp()
-    (-.5 * (ratio * advantage * lp.gather(1, actions)).mean()).backward()
+        log_ratio = (lp - proposal.log()).gather(1, actions)
+        if normalize_success:
+            # Sampled estimator for grad log P(positive reward). No successful
+            # proposal means no local update for that row.
+            positive = reward > 0
+            active = positive.any(1)
+            weights = torch.zeros_like(log_ratio)
+            weights[active] = log_ratio[active].masked_fill(~positive[active], -torch.inf).softmax(1)
+            weights *= actions.size(1)
+        else:
+            advantage = (reward - reward.mean(1, keepdim=True)) * (64 / 63)
+            weights = log_ratio.exp() * advantage
+    (-.5 * (weights * lp.gather(1, actions)).mean()).backward()
 
 
 def random_arrivals(q):

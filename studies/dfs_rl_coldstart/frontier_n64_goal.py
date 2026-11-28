@@ -77,7 +77,7 @@ def main(arm,steps):
                 full_backward(model,qs,eps,tok,8,rewards=[terminal_reward(e) for e in eps])
                 probes=[(q,[],{q.src},'copy') if j<4 else reference_probe(q,rng,tok,max_expansions=15)
                         for j,q in enumerate(qs)]
-                local_backward(model,probes,tok)
+                local_backward(model,probes,tok,normalize_success=arm=='rl_normalized')
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step()
         if step in (0,100,500,steps) or step%1000==0:
@@ -104,7 +104,7 @@ def main(arm,steps):
 
 if __name__=='__main__':
     parser=argparse.ArgumentParser()
-    parser.add_argument('arm',choices=('direct_sft','rl_original'))
+    parser.add_argument('arm',choices=('direct_sft','rl_original','rl_normalized'))
     parser.add_argument('--steps',type=int,default=24000)
     args=parser.parse_args()
     main(args.arm,args.steps)
