@@ -3,6 +3,7 @@ import numpy as np
 
 from parent_return_ab import ParentEpisode, audited, collect_cases, parent_state
 from dfs_warm_rl import Episode, Query, state
+from parent_history import history_pair
 
 
 tok=SimpleNamespace(yes=50,no=51)
@@ -61,3 +62,27 @@ def test_matched_prefixes():
                             episode.take(a,tok)
                         assert fn(episode,tok)[1]==mask
     assert len(covered)==8
+
+
+def test_history_decision_pair():
+    # Two children converge on node 6; an earlier sibling can offset length.
+    adj={1:{2,7},2:{3,4,5},3:{6},4:{6},5:set(),6:set(),7:{8},8:set(),9:set()}
+    q=Query(0,[],list(adj)+[50,51],adj,1,9,0)
+    rng=np.random.default_rng(48)
+    lengths=set()
+    for _ in range(100):
+        pair=history_pair(q,rng)
+        assert pair is not None
+        episodes=[]
+        for (original,h,legal,_),kind in zip(pair,('edge','return')):
+            e=ParentEpisode(original)
+            for a in h:
+                last_kind,allowed=parent_state(e,tok)
+                assert a in allowed
+                e.take(a,tok)
+            assert original is q and last_kind=='return' and parent_state(e,tok)==(kind,legal)
+            episodes.append(e)
+        a,b=episodes
+        assert a.stack==b.stack and a.actions[-2:]==b.actions[-2:]
+        lengths.add(len(a.actions)>=len(b.actions))
+    assert lengths=={True,False}

@@ -7,6 +7,7 @@ import subprocess
 import time
 from collections import Counter
 from pathlib import Path
+from parent_history import pair_metrics, sample_pairs
 
 import numpy as np
 import torch
@@ -180,22 +181,44 @@ def run(args):
     teacher.requires_grad_(False);del ck
     opt=torch.optim.AdamW(model.parameters(),lr=1e-4,weight_decay=0)
     assert not opt.state
+    initial_step=0
+    if args.resume_from:
+        saved=torch.load(args.resume_from,map_location='cpu',weights_only=False)
+        old=saved['config']
+        assert parent and old['protocol']=='parent' and old['seed']==args.seed
+        assert old['dataset']==store.fingerprint and old['start_sha']==hashlib.sha256(SOURCE.read_bytes()).hexdigest()
+        model.load_state_dict(saved['model'])
+        opt.load_state_dict(saved['optimizer'])
+        initial_step=saved['step']
+        assert initial_step<args.steps and {int(s['step']) for s in opt.state.values()}=={initial_step}
+        torch.cuda.set_rng_state(saved['torch_rng'])
+        del saved
+    if args.history_pairs and not (parent and args.resume_from):
+        raise ValueError('History pairs require a resumed direct-parent run')
     train=Sampler(store,'train',tok,args.seed,True)
+    pair_train=Sampler(store,'train',tok,args.seed,True) if args.history_pairs else None
     graphs=Graphs(LOOKUP/'n16_train.npz',tok)
     def panel(split):
         sampler=Sampler(store,split,tok,981+(split=='test'),False)
         return [query(store,int(i),tok) for i in store.indices(split)],sample_cases(sampler,96)
     val=panel('val'); digest=hashlib.sha256()
+    if args.resume_from:
+        pair_val,pair_test=[sample_pairs(Sampler(store,split,tok,seed,False),256)
+                            for split,seed in [('val',7161),('test',7162)]]
+        atomic_json(out/'initial_pair_test.json',pair_metrics(model,pair_test,tok))
     cfg=dict(protocol=args.protocol,seed=args.seed,steps=args.steps,start=str(SOURCE),
              start_sha=hashlib.sha256(SOURCE.read_bytes()).hexdigest(),optimizer='fresh AdamW',
              lr=1e-4,batch_full=32,full_samples=8,probe_count=32,probe_draws=64,
              anchor_kl=.35,full_reward_alpha=.2,shape_counts='first visits including source',
              probe_names=KINDS,probe_temperature=1.35,uniform_fraction=.5,max_actions=32 if parent else 17,
              dataset=store.fingerprint,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip())
+    if args.resume_from:
+        cfg.update(resume_from=str(args.resume_from),resume_sha=hashlib.sha256(args.resume_from.read_bytes()).hexdigest(),
+                   initial_step=initial_step,optimizer='restored AdamW',history_pairs_per_update=8 if args.history_pairs else 0)
     atomic_json(out/'config.json',cfg)
     start=time.monotonic();n_tokens=0;success_sum=0
-    for step in range(args.steps+1):
-        if step:
+    for step in range(initial_step,args.steps+1):
+        if step>initial_step:
             train.rng=np.random.default_rng([args.seed,step])
             qs=[train.question(label) for label in (0,1) for _ in range(16)]
             cases=sample_cases(train,4)
@@ -206,6 +229,10 @@ def run(args):
             eps=episodes(model,qs,8,tok,False,cls,cfg['max_actions'])
             opt.zero_grad(set_to_none=True);full_backward(model,qs,eps,tok,8)
             p=render_cases(cases,parent)
+            if pair_train is not None:
+                pair_train.rng=np.random.default_rng([args.seed,step,7160])
+                matched=sample_pairs(pair_train,8)
+                p=[probe for i,probe in enumerate(p) if i%4<2]+[row for pair in matched for row in pair]
             lp,mask=probe_logp(model,p,tok)
             with torch.no_grad():
                 mu=.5*(lp/1.35).softmax(1)+.5/18
@@ -224,17 +251,21 @@ def run(args):
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step();n_tokens+=sum(len(e.actions) for e in eps)
             success_sum+=sum(e.success for e in eps)
-        if step in (0,250,500) or step%1000==0 or step==args.steps:
+        if step-initial_step in (0,250,500) or step%1000==0 or step==args.steps:
             metrics=evaluate(model,*val,tok,parent,out/f'val_{step}')
+            if args.resume_from:
+                metrics.update(pair_metrics(model,pair_val,tok))
             atomic_json(out/f'val_{step}.json',dict(metrics=metrics,step=step,elapsed=time.monotonic()-start,
                         data_hash=digest.hexdigest(),sampled_tokens=n_tokens,sampled_successes=success_sum))
             print(step,metrics['joint'],metrics['forced'],flush=True)
-            if step and (step%2000==0 or step==args.steps):
+            if step>initial_step and (step%2000==0 or step==args.steps):
                 tmp=out/'writing.pt'
                 torch.save(dict(model=model.state_dict(),optimizer=opt.state_dict(),step=step,
                                 torch_rng=torch.cuda.get_rng_state(),config=cfg),tmp)
                 tmp.replace(out/f'step_{step}.pt')
     test=evaluate(model,*panel('test'),tok,parent,out/'test')
+    if args.resume_from:
+        test.update(pair_metrics(model,pair_test,tok))
     lookup=lookup_eval(model,make_eval(LOOKUP,'test',tok,20261202),tok)
     atomic_json(out/'complete.json',dict(step=step,test=test,lookup=lookup,data_hash=digest.hexdigest(),
                                          tokens=n_tokens,elapsed=time.monotonic()-start))
@@ -246,4 +277,6 @@ if __name__=='__main__':
     parser.add_argument('--out',type=Path,required=True)
     parser.add_argument('--steps',type=int,default=8000)
     parser.add_argument('--seed',type=int,default=9117)
+    parser.add_argument('--resume-from',type=Path)
+    parser.add_argument('--history-pairs',action='store_true')
     run(parser.parse_args())
