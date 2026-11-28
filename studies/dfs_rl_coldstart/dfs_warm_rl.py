@@ -93,6 +93,50 @@ class Sampler:
             if branches:
                 return [branches[int(self.rng.integers(len(branches)))],(e.q,e.actions,legal,'no')]
 
+    def return_cases(self):
+        # Same fully explored subtree and final token, different pending parents.
+        # The next valid sets are disjoint. Removing the parent gives exhaustion.
+        while True:
+            q=self.question(int(self.rng.integers(2)))
+            adj=q.adj
+            for v in self.rng.permutation(q.actions[:-2]).tolist():
+                parents=[p for p in adj if v in adj[p] and len(adj[p])>=2]
+                if len(parents)<2:
+                    continue
+                history=[]
+                seen=set()
+                def visit(u):
+                    seen.add(u)
+                    history.append(u)
+                    for nxt in self.rng.permutation(sorted(adj[u])).tolist():
+                        if nxt not in seen:
+                            visit(nxt)
+                visit(v)
+                pairs=[(a,b) for j,a in enumerate(parents) for b in parents[j+1:]
+                       if (adj[a]-seen) and (adj[b]-seen) and not ((adj[a]-seen)&(adj[b]-seen))]
+                if not pairs:
+                    continue
+                a,b=pairs[int(self.rng.integers(len(pairs)))]
+                targets=sorted(set(adj)-seen-{a,b})
+                if not targets:
+                    continue
+                goal=int(self.rng.choice(targets))
+                def shifted(src):
+                    prompt=q.prompt.copy()
+                    prompt[-3:-1]=[src,goal]
+                    todo=[src]; reached={src}
+                    while todo:
+                        new=adj[todo.pop()]-reached
+                        reached.update(new)
+                        todo.extend(new)
+                    return Query(q.index,prompt,q.actions,adj,src,goal,int(goal in reached))
+                qa,qb,empty=shifted(a),shifted(b),shifted(v)
+                leaf=shifted(int(self.rng.choice(sorted(u for u in seen if not adj[u]))))
+                return [(qa,[a]+history,adj[a]-seen,'backtrack'),
+                        (qb,[b]+history,adj[b]-seen,'backtrack'),
+                        (empty,history,{self.tok.no},'no'),
+                        (leaf,[],{leaf.src},'copy')]
+
 
 def relabel(q,names):
     mapping=dict(zip(q.actions[:-2],names))
@@ -345,6 +389,8 @@ def main(args):
                 p.append(train.probe(('copy','backtrack','yes','no','edge')[j%5]))
         else:
             p=[train.probe(kind) for kind,n in counts.items() for _ in range(n)]
+        for _ in range(args.return_pairs):
+            p.extend(train.return_cases())
         lp,mask=probe_logp(model,p,tok)
         mix=torch.tensor([args.epsilon if z[-1] in mix_kinds else 0. for z in p],device='cuda')[:,None]
         if args.probe_temperature != 1 or args.answer_bias:
@@ -428,6 +474,7 @@ if __name__=='__main__':
     parser.add_argument('--edge-probes',action='store_true')
     parser.add_argument('--error-probes',action='store_true')
     parser.add_argument('--paired-probes',action='store_true')
+    parser.add_argument('--return-pairs',type=int,default=0)
     parser.add_argument('--probe-draws',type=int)
     parser.add_argument('--log-success',action='store_true')
     parser.add_argument('--all-probe-exploration',action='store_true')
