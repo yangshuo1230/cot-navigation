@@ -224,8 +224,10 @@ def episodes(model, qs, k, tok, greedy=False, episode_type=Episode, max_actions=
     return eps
 
 
-def full_backward(model, qs, eps, tok, k):
-    rewards = np.array([e.reward('B',.2) for e in eps]).reshape(-1,k)
+def full_backward(model, qs, eps, tok, k, rewards=None):
+    if rewards is None:
+        rewards = [e.reward('B',.2) for e in eps]
+    rewards = np.asarray(rewards).reshape(len(qs),k)
     adv = (rewards-rewards.mean(1,keepdims=True))*k/(k-1)
     weights = Counter()
     for i,(e,a) in enumerate(zip(eps,adv.flatten())):
