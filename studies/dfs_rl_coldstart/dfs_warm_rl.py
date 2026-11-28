@@ -195,10 +195,10 @@ def probe_logp(model, probes, tok):
 
 
 @torch.no_grad()
-def episodes(model, qs, k, tok, greedy=False):
-    eps = [Episode(q) for q in qs for _ in range(k)]
+def episodes(model, qs, k, tok, greedy=False, episode_type=Episode, max_actions=17):
+    eps = [episode_type(q) for q in qs for _ in range(k)]
     live = list(range(len(eps)))
-    for _ in range(17):
+    for _ in range(max_actions):
         if not live:
             break
         groups = {}
