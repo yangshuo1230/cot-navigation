@@ -1,0 +1,276 @@
+"""Sampled N16 DFS RL with full episodes and verifier-scored prefix probes."""
+import argparse
+import gzip
+import hashlib
+import json
+import subprocess
+import time
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+import torch
+
+from continue_rl import atomic_json, next_logp, objective
+from lookup_sft import evaluate as lookup_eval, make_eval
+from pilot import ContextStore, Episode, Query, Tokenizer, TransformerLM, query, validate_nodes
+
+
+KINDS = ('copy', 'backtrack', 'yes', 'no')
+DATA = Path('/mnt/workspace/yangshuo/cot-navigation/data/n64_short_v1/hard_n16_large')
+LOOKUP = Path('outputs/n8_n16_one_edge/data')
+
+
+def state(e, tok):
+    if not e.actions:
+        return 'copy', {e.q.src}
+    if e.stack[-1] == e.q.dst:
+        return 'yes', {tok.yes}
+    for i, node in enumerate(reversed(e.stack)):
+        choices = e.q.adj[node] - e.seen
+        if choices:
+            return ('backtrack' if i else 'edge'), choices
+    return 'no', {tok.no}
+
+
+class Sampler:
+    def __init__(self, store, split, tok, seed, rename):
+        self.store, self.tok, self.rename = store, tok, rename
+        self.rng = np.random.default_rng(seed)
+        ids = store.indices(split)
+        self.pools = [ids[store.arrays['label'][ids] == label] for label in (0, 1)]
+
+    def question(self, label):
+        q = query(self.store, int(self.rng.choice(self.pools[label])), self.tok)
+        if not self.rename:
+            return q
+        names = q.actions[:-2]
+        mapping = dict(zip(names, self.rng.permutation(names).tolist()))
+        return Query(q.index, [mapping.get(v,v) for v in q.prompt], q.actions,
+                     {mapping[u]:{mapping[v] for v in vs} for u,vs in q.adj.items()},
+                     mapping[q.src], mapping[q.dst], q.label)
+
+    def probe(self, kind):
+        while True:
+            label = int(self.rng.integers(2)) if kind not in ('yes','no') else int(kind=='yes')
+            e = Episode(self.question(label))
+            while True:
+                where, legal = state(e,self.tok)
+                if where == kind:
+                    return e.q, list(e.actions), legal, kind
+                if where in ('yes','no'):
+                    break
+                action = int(self.rng.choice(sorted(legal)))
+                e.take(action,self.tok)
+                assert not e.error
+
+
+def device_rows(rows):
+    return torch.tensor(rows, device='cuda', dtype=torch.long)
+
+
+def probe_logp(model, probes, tok):
+    rows = [q.prompt+h for q,h,_,_ in probes]
+    last = device_rows([len(r)-1 for r in rows])
+    width = max(map(len,rows))
+    x = device_rows([r+[tok.pad]*(width-len(r)) for r in rows])
+    logits = model(x)[torch.arange(len(x),device='cuda'),last].float()
+    opts = device_rows([q.actions for q,_,_,_ in probes])
+    mask = torch.tensor([[v in legal for v in q.actions] for q,_,legal,_ in probes], device='cuda')
+    return logits.gather(1,opts).log_softmax(1), mask
+
+
+@torch.no_grad()
+def episodes(model, qs, k, tok, greedy=False):
+    eps = [Episode(q) for q in qs for _ in range(k)]
+    live = list(range(len(eps)))
+    for _ in range(17):
+        if not live:
+            break
+        groups = {}
+        inverse = []
+        for j in live:
+            key=(j//k,tuple(eps[j].actions))
+            inverse.append(groups.setdefault(key,len(groups)))
+        keys=list(groups)
+        x = device_rows([qs[row].prompt+list(history) for row,history in keys])
+        opts = device_rows([qs[row].actions for row,_ in keys])
+        lp = torch.cat([next_logp(model,x[i:i+64],opts[i:i+64]) for i in range(0,len(x),64)])
+        idx=device_rows(inverse)
+        pick = lp.argmax(1)[idx,None] if greedy else lp.exp()[idx].multinomial(1)
+        tokens = opts[idx].gather(1,pick).flatten().tolist()
+        remaining=[]
+        for j,token in zip(live,tokens):
+            e=eps[j]
+            e.take(token,tok)
+            if not e.error and not e.success:
+                remaining.append(j)
+        live=remaining
+    assert not live
+    return eps
+
+
+def full_backward(model, qs, eps, tok, k):
+    rewards = np.array([e.reward('B',.2) for e in eps]).reshape(-1,k)
+    adv = (rewards-rewards.mean(1,keepdims=True))*k/(k-1)
+    weights = Counter()
+    for i,(e,a) in enumerate(zip(eps,adv.flatten())):
+        if abs(a)>1e-10:
+            weights[i//k,tuple(e.actions)] += float(a)
+    keys=list(weights)
+    for offset in range(0,len(keys),32):
+        chunk=keys[offset:offset+32]
+        width=max(len(a) for _,a in chunk)
+        x=device_rows([qs[j].prompt+list(a[:-1])+[tok.pad]*(width-len(a)) for j,a in chunk])
+        opts=device_rows([qs[j].actions for j,_ in chunk])
+        logits=model(x)[:,-width:].float().gather(2,opts[:,None].expand(-1,width,-1)).log_softmax(2)
+        actions=device_rows([[qs[j].actions.index(v) for v in a]+[0]*(width-len(a)) for j,a in chunk])
+        valid=torch.arange(width,device='cuda')[None]<device_rows([len(a) for _,a in chunk])[:,None]
+        lp=(logits.gather(2,actions[:,:,None]).squeeze(2)*valid).sum(1)
+        w=torch.tensor([weights[key] for key in chunk],device='cuda',dtype=lp.dtype)
+        (-.5*(lp*w).sum()/len(eps)).backward()
+    return float((np.ptp(rewards,axis=1)>0).mean())
+
+
+@torch.no_grad()
+def probe_metrics(model, probes, tok, k):
+    result={}
+    for kind in KINDS:
+        pool=[p for p in probes if p[-1]==kind]
+        masses=[]; hits=[]
+        for i in range(0,len(pool),48):
+            lp,mask=probe_logp(model,pool[i:i+48],tok)
+            masses.extend((lp.double().exp()*mask).sum(1).clamp(0,1).tolist())
+            hits.extend(mask.gather(1,lp.argmax(1,keepdim=True)).flatten().tolist())
+        p=np.array(masses)
+        result[kind]=dict(n=len(p),greedy=float(np.mean(hits)),mass=float(p.mean()),
+                          all_wrong=float(np.mean((1-p)**k)),mixed=float(np.mean(1-p**k-(1-p)**k)))
+    return result
+
+
+def natural_metrics(eps,tok):
+    out={}
+    for label,rows in [('all',eps),('positive',[e for e in eps if e.q.label]),
+                       ('negative',[e for e in eps if not e.q.label])]:
+        reach=Counter(); good=Counter(); errors=Counter()
+        for e in rows:
+            replay=Episode(e.q)
+            for action in e.actions:
+                kind,legal=state(replay,tok)
+                reach[kind]+=1
+                good[kind]+=int(action in legal)
+                replay.take(action,tok)
+            if e.error:
+                errors[kind+'/'+e.error]+=1
+            answer=e.actions[-1]
+            audited=answer in (tok.yes,tok.no) and int(answer==tok.yes)==e.q.label and validate_nodes(
+                e.actions[:-1],e.q.label,e.q.adj,e.q.src,e.q.dst,tok,False)['valid']
+            assert bool(audited)==e.success
+        n=len(rows); success=sum(e.success for e in rows); copied=sum(e.start_correct for e in rows)
+        out[label]=dict(n=n,success=success,rate=success/n,copy=copied/n,
+                        given_copy=success/copied if copied else None,opportunities=reach,correct=good,errors=errors)
+    return out
+
+
+def assess(model,qs,probes,lookup,tok,k,output):
+    eps=[]
+    for i in range(0,len(qs),32):
+        eps.extend(episodes(model,qs[i:i+32],1,tok,True))
+    with gzip.open(str(output)+'.jsonl.gz','wt') as f:
+        for e in eps:
+            f.write(json.dumps([e.q.index,e.q.label,e.actions,e.error,e.success])+'\n')
+    metrics=dict(natural=natural_metrics(eps,tok), probes=probe_metrics(model,probes,tok,k),
+                 lookup=lookup_eval(model,lookup,tok))
+    atomic_json(output.with_suffix('.json'),metrics)
+    print(output.name,metrics['natural']['all']['rate'],metrics['natural']['all']['errors'],flush=True)
+    return metrics
+
+
+def main(args):
+    path=args.out
+    path.mkdir(parents=True,exist_ok=False)
+    torch.set_num_threads(2)
+    torch.manual_seed(args.seed)
+    tok=Tokenizer(256,enable_stop=True)
+    store=ContextStore(DATA)
+    meta=json.loads((LOOKUP/'manifest.json').read_text())
+    assert store.fingerprint==meta['n16_graph_source']
+    model=TransformerLM(len(tok),6,1,128,512,4096,dropout=0).cuda()
+    ck=torch.load(args.source,map_location='cpu',weights_only=False)
+    model.load_state_dict(ck['model'])
+    opt=torch.optim.AdamW(model.parameters(),lr=args.lr,weight_decay=0)
+    if not args.fresh_opt and 'round' in ck:
+        opt.load_state_dict(ck['optimizer'])
+        opt.param_groups[0]['lr']=args.lr
+    train=Sampler(store,'train',tok,args.seed,True)
+    split='test' if args.test else 'val'
+    panel=Sampler(store,split,tok,517+int(args.test),False)
+    probes=[panel.probe(kind) for kind in KINDS for _ in range(128)]
+    qs=[query(store,int(i),tok) for i in store.indices(split)]
+    lookup=make_eval(LOOKUP,split,tok,20261202 if args.test else 20261201)
+    base=assess(model,qs,probes,lookup,tok,args.k,path/'step_0')
+    if args.test:
+        return
+    mix_kinds=[kind for kind in KINDS if base['probes'][kind]['all_wrong']>.95]
+    config=dict(vars(args),data_fingerprint=store.fingerprint,source_hash=hashlib.sha256(args.source.read_bytes()).hexdigest(),
+                git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),mix_kinds=mix_kinds)
+    atomic_json(path/'config.json',json.loads(json.dumps(config,default=str)))
+    updates=batches=0
+    best=-1
+    ticks=time.monotonic()
+    hist=Counter()
+    while updates<args.steps:
+        batches+=1
+        full=[train.question(label) for label in (0,1) for _ in range(16)]
+        eps=episodes(model,full,args.k,tok)
+        opt.zero_grad(set_to_none=True)
+        mixed=full_backward(model,full,eps,tok,args.k)
+        p=[train.probe(kind) for kind in KINDS for _ in range(8)]
+        lp,mask=probe_logp(model,p,tok)
+        mix=torch.tensor([args.epsilon if z[-1] in mix_kinds else 0. for z in p],device='cuda')[:,None]
+        behavior=((1-mix)*lp.exp()+mix/18).log()
+        choices=behavior.detach().exp().multinomial(args.k,replacement=True)
+        r=mask.gather(1,choices).float()
+        loss,informative=objective(behavior.gather(1,choices).flatten(),r)
+        (.5*loss).backward()
+        if not (mixed or informative.any()):
+            continue
+        torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
+        opt.step()
+        updates+=1
+        hist['mixed_full']+=mixed
+        hist['sample_full_success']+=sum(e.success for e in eps)/len(eps)
+        for j,kind in enumerate(KINDS):
+            hist['mixed_'+kind]+=float(informative[j*8:(j+1)*8].float().mean())
+        if updates%100==0:
+            with (path/'training.jsonl').open('a') as f:
+                f.write(json.dumps(dict(updates=updates,batches=batches,elapsed=time.monotonic()-ticks,
+                                       **{k:v/100 for k,v in hist.items()}))+'\n')
+            hist.clear()
+        if updates in (250,500) or updates%1000==0 or updates==args.steps:
+            m=assess(model,qs,probes,lookup,tok,args.k,path/f'step_{updates}')
+            score=m['natural']['all']['rate']
+            temp=path/'writing.pt'
+            torch.save(dict(model=model.state_dict(),optimizer=opt.state_dict(),updates=updates,
+                            batches=batches,round=path.name,numpy_rng=train.rng.bit_generator.state,
+                            torch_rng=torch.cuda.get_rng_state()),temp)
+            dest=path/f'step_{updates}.pt'
+            temp.replace(dest)
+            if score>best:
+                best=score
+                atomic_json(path/'best.json',dict(updates=updates,score=score))
+    atomic_json(path/'complete.json',dict(updates=updates,batches=batches,best=best))
+
+
+if __name__=='__main__':
+    parser=argparse.ArgumentParser()
+    parser.add_argument('--source',type=Path,required=True)
+    parser.add_argument('--out',type=Path,required=True)
+    parser.add_argument('--steps',type=int,default=2000)
+    parser.add_argument('--seed',type=int,default=3117)
+    parser.add_argument('--lr',type=float,default=3e-5)
+    parser.add_argument('--epsilon',type=float,default=.1)
+    parser.add_argument('--k',type=int,default=8)
+    parser.add_argument('--fresh-opt',action='store_true')
+    parser.add_argument('--test',action='store_true')
+    main(parser.parse_args())
