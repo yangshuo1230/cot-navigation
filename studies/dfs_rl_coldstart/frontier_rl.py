@@ -65,11 +65,28 @@ def reference_probe(q, rng, tok, dead_only=False, max_expansions=None):
     return choices[int(rng.integers(len(choices)))]
 
 
-def local_backward(model, probes, tok, normalize_success=False, credit_arrival=False):
+def goal_pair_loss(lp, legal, goals, bonuses, draws):
+    # Draw a competitor without consulting legality. A warm two-action policy
+    # can still explore the goal when the full policy gives it tiny probability.
+    with torch.no_grad():
+        competitors = lp.detach().scatter(1, goals[:, None], -torch.inf).softmax(1)
+        other = competitors.multinomial(1)
+    pair = torch.cat((goals[:, None], other), dim=1)
+    pair_lp = (lp.gather(1, pair) / 8).log_softmax(1)
+    with torch.no_grad():
+        choices = pair_lp.exp().multinomial(draws, replacement=True)
+        valid = legal.gather(1, pair.gather(1, choices))
+        reward = 2 * valid.float() - 1 + (valid & (choices == 0)) * bonuses[:, None]
+        advantage = (reward - reward.mean(1, keepdim=True)) * draws / (draws - 1)
+    return -(advantage * pair_lp.gather(1, choices)).mean()
+
+
+def local_backward(model, probes, tok, normalize_success=False, credit_arrival=False, goal_pair=False):
     lp, legal = probe_logp(model, probes, tok)
+    draws = 32 if goal_pair else 64
     with torch.no_grad():
         proposal = .5 * lp.exp() + .5 / lp.size(1)
-        actions = proposal.multinomial(64, replacement=True)
+        actions = proposal.multinomial(draws, replacement=True)
         reward = 2 * legal.gather(1, actions).float() - 1
         if credit_arrival:
             # Apply the trajectory's existing arrival reward to sampled probe
@@ -90,9 +107,13 @@ def local_backward(model, probes, tok, normalize_success=False, credit_arrival=F
             weights[active] = log_ratio[active].masked_fill(~positive[active], -torch.inf).softmax(1)
             weights *= actions.size(1)
         else:
-            advantage = (reward - reward.mean(1, keepdim=True)) * (64 / 63)
+            advantage = (reward - reward.mean(1, keepdim=True)) * (draws / (draws - 1))
             weights = log_ratio.exp() * advantage
-    (-.5 * (weights * lp.gather(1, actions)).mean()).backward()
+    loss = -(weights * lp.gather(1, actions)).mean()
+    if goal_pair:
+        assert credit_arrival
+        loss = .5 * (loss + goal_pair_loss(lp, legal, goals, bonuses, draws))
+    (.5 * loss).backward()
 
 
 def random_arrivals(q):
