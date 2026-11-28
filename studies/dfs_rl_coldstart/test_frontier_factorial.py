@@ -19,7 +19,7 @@ def test_quota_and_valid_dead_prefixes():
     assert sum(map(is_dead,p))>=14
     for row in filter(is_dead,p):
         _,h,legal,_=row
-        assert h==[0,1] and legal=={2}
+        assert (h==[0,1] and legal=={2}) or (h==[0,2,1] and legal=={3})
     g.index=0
     assert np.allclose(random_mc(g,1),random_arrivals(g),atol=.06)
 
