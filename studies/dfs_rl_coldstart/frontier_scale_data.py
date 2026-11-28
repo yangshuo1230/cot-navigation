@@ -1,6 +1,7 @@
 """N32 analogue of the hard_n16_large graph pool, with identical question sampling."""
 from pathlib import Path
 import hashlib
+import json
 import numpy as np
 from cot_navigation.data.graph import sample_edges, adj_from_presentation, structure_hash
 from cot_navigation.data.reachability import build_reach
@@ -12,32 +13,34 @@ DATA32=ROOT/'hard_n32'
 SEED=20261122
 
 
-def prepare_data(nodes_count=32, root=DATA32):
+def prepare_data(nodes_count=32, root=DATA32, *, seed=SEED, graph_counts=(32768,64,128)):
     width=nodes_count//8
     edge_count=2*nodes_count
     assert nodes_count in (32,64)
-    if is_complete(root/'manifest.json'):
-        return
     family=int(hashlib.sha256(b'hard').hexdigest()[:8],16)
-    signature=dict(seed=SEED,family='hard',nodes=nodes_count,edges=edge_count,shape=[8,width],queries_per_graph=8,
-                   sampling='balanced_shard_uniform_pairs_all_forward',graphs=[32768,64,128])
+    signature=dict(seed=seed,family='hard',nodes=nodes_count,edges=edge_count,shape=[8,width],queries_per_graph=8,
+                   sampling='balanced_shard_uniform_pairs_all_forward',graphs=list(graph_counts))
     fingerprint=digest(signature)
+    if is_complete(root/'manifest.json'):
+        assert json.loads((root/'manifest.json').read_text())['generation_fingerprint']==fingerprint
+        return
     atomic_json(root/'generation.json',dict(fingerprint=fingerprint,semantic=signature))
     pairs=list(zip(*np.triu_indices(nodes_count,1)))
     pairs=[(int(u),int(v)) for u,v in pairs]
     seen=set()
     splits={}
-    for split,code,n in [('val',1,64),('test',2,128),('train',3,32768)]:
+    train_count,val_count,test_count=graph_counts
+    for split,code,n in [('val',1,val_count),('test',2,test_count),('train',3,train_count)]:
         shards=[]
         for start in range(0,n,256):
             size=min(n-start,256)
             labels=np.tile([0,1],4*size)
-            np.random.default_rng([SEED,code,start]).shuffle(labels)
+            np.random.default_rng([seed,code,start]).shuffle(labels)
             rows=[]
             for offset,group in enumerate(labels.reshape(-1,8)):
                 graph=start+offset
                 for attempt in range(2000):
-                    rng=np.random.default_rng([SEED,code,graph,attempt,nodes_count,family])
+                    rng=np.random.default_rng([seed,code,graph,attempt,nodes_count,family])
                     edges=sample_edges(8,width,edge_count,rng,'multiscale_dag_v1')
                     sig=structure_hash(8,width,edges)
                     if sig in seen:
