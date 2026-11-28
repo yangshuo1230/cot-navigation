@@ -99,16 +99,21 @@ def make_eval(data, split, tok, seed):
 @torch.no_grad()
 def evaluate(model, panel, tok):
     base, alt, valid, renamed, mid = panel
-    def hits(batch):
+    def hits(batch, ce=None):
         x, nodes, legal = batch
-        picks = torch.cat([action_logp(model, x[i:i+64], nodes[i:i+64], tok).argmax(1)
-                           for i in range(0, len(x), 64)])
+        lp = torch.cat([action_logp(model, x[i:i+64], nodes[i:i+64], tok)
+                        for i in range(0, len(x), 64)])
+        if ce is not None:
+            ce.append(-(lp[:, :16].double()*legal).sum(1)/legal.sum(1))
+        picks = lp.argmax(1)
         return (picks < 16) & legal.gather(1, picks.clamp_max(15)[:, None])[:, 0]
     def count(hit):
         return dict(hits=int(hit.sum()), n=hit.numel(), rate=float(hit.double().mean()))
-    orig = hits(base)
-    middle = [hits(batch) for batch in mid]
-    return dict(start=count(orig), renamed_both=count(torch.cat([orig & hits(b) for b in renamed])),
+    start_ce, mid_ce = [], []
+    orig = hits(base, start_ce)
+    middle = [hits(batch, mid_ce) for batch in mid]
+    ce = .5*(torch.cat(start_ce).mean()+torch.cat(mid_ce).mean())
+    return dict(loss=float(ce), start=count(orig), renamed_both=count(torch.cat([orig & hits(b) for b in renamed])),
                 source_both=count((orig & hits(alt))[valid]), midway=count(torch.cat(middle)),
                 midway_by_hops=[count(h) for h in middle])
 
@@ -123,24 +128,50 @@ def main(args):
     rng = np.random.default_rng(20261129)
     train = Graphs(args.data/'n16_train.npz', tok)
     val = make_eval(args.data, 'val', tok, 20261201)
-    config = dict(depth=args.depth, seed=0, batch=64, max_updates=2000, eval_interval=250,
+    config = dict(depth=args.depth, seed=0, batch=64, max_updates=args.max_updates, eval_interval=250,
                   stop_threshold=.9, lr=3e-4, warmup=100, weight_decay=0., actions=18,
                   dataset=hashlib.sha256((args.data/'manifest.json').read_bytes()).hexdigest(),
                   git=subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip())
+    replay_step = 0
+    if args.extend_from:
+        source = torch.load(args.extend_from, map_location='cpu', weights_only=False)
+        replay_step = source['updates']
+        assert 0 < replay_step < args.max_updates and replay_step % config['eval_interval'] == 0
+        for key in ('depth','dataset','seed','batch','lr','warmup','weight_decay','actions'):
+            assert source['config'][key] == config[key], key
+        config['replayed_from'] = str(args.extend_from)
+        config['source_sha256'] = hashlib.sha256(args.extend_from.read_bytes()).hexdigest()
     atomic_json(args.out/'config.json', config)
     best_score = -1
+    window_loss = torch.zeros((), device='cuda', dtype=torch.float64)
+    window_steps = 0
     for step in range(config['max_updates']+1):
         if step:
             opt.zero_grad(set_to_none=True)
             hops = int(rng.integers(1, 4))
             for length in (0, hops):
                 ids = rng.choice(train.pools[length], 32, replace=False)
-                (.5*loss(model, train.batch(ids, length, rng, True), tok)).backward()
+                part = .5*loss(model, train.batch(ids, length, rng, True), tok)
+                part.backward()
+                window_loss += part.detach()
+            window_steps += 1
             torch.nn.utils.clip_grad_norm_(model.parameters(), 1., error_if_nonfinite=True)
             opt.param_groups[0]['lr'] = 3e-4*min(1., step/100)
             opt.step()
-        if step%config['eval_interval'] == 0:
+        if step == replay_step and args.extend_from:
+            for key, value in model.state_dict().items():
+                if not torch.equal(value.cpu(), source['model'][key]):
+                    raise RuntimeError(f'Replayed weight differs at {key}')
+            del source
+            print('Verified replay at', step, flush=True)
+        if step%config['eval_interval'] == 0 or step == args.max_updates:
+            train_ce = float(window_loss/window_steps) if window_steps else None
+            window_loss.zero_()
+            window_steps = 0
+            if step < replay_step:
+                continue
             metrics = evaluate(model, val, tok)
+            metrics['train_window_loss'] = train_ce
             score = min(metrics[k]['rate'] for k in ('renamed_both','source_both','midway'))
             atomic_json(args.out/f'val_{step}.json', metrics)
             print(step, {k: round(metrics[k]['rate'], 4) for k in ('renamed_both','source_both','midway')}, flush=True)
@@ -149,8 +180,16 @@ def main(args):
                 tmp = args.out/'writing.pt'
                 torch.save(dict(model=model.state_dict(), updates=step, config=config), tmp)
                 tmp.replace(args.out/'best.pt')
-            if score >= config['stop_threshold']:
+            if args.extend_from and (step == replay_step or step%5000 == 0 or step == args.max_updates):
+                tmp = args.out/'milestone_writing.pt'
+                torch.save(dict(model=model.state_dict(), optimizer=opt.state_dict(), updates=step,
+                                rng=rng.bit_generator.state, config=config), tmp)
+                tmp.replace(args.out/f'milestone_{step}.pt')
+            if not args.extend_from and score >= config['stop_threshold']:
                 break
+    if args.extend_from:
+        final_test = evaluate(model, make_eval(args.data, 'test', tok, 20261202), tok)
+        atomic_json(args.out/'final_test.json', final_test)
     model.load_state_dict(torch.load(args.out/'best.pt', map_location='cpu', weights_only=False)['model'])
     test = evaluate(model, make_eval(args.data, 'test', tok, 20261202), tok)
     atomic_json(args.out/'complete.json', dict(final_updates=step, best_updates=best_step,
@@ -162,4 +201,6 @@ if __name__ == '__main__':
     parser.add_argument('--data', type=Path, default=Path('outputs/n8_n16_one_edge/data'))
     parser.add_argument('--out', type=Path, required=True)
     parser.add_argument('--depth', type=int, choices=[6,12], required=True)
+    parser.add_argument('--max-updates', type=int, default=2000)
+    parser.add_argument('--extend-from', type=Path)
     main(parser.parse_args())
