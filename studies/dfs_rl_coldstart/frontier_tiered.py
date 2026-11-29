@@ -20,12 +20,12 @@ def dead(q,h,legal):
     return bool(h and legal and not (q.adj[h[-1]]-set(h)))
 
 
-def terminal(ep):
+def terminal(ep,state_penalty=False):
     if ep.success:
         return 3
     if ep.error=='budget':
         return 0
-    if ep.actions[-1]==ep.q.dst:
+    if not state_penalty and ep.actions[-1]==ep.q.dst:
         return -3
     return -2 if dead(ep.q,ep.actions[:-1],ep.legal) else -1
 
@@ -47,9 +47,11 @@ def probes_for(qs,eps,rng,tok):
     return probes,replay
 
 
-def local_rewards(valid,goal,dead_end,copy):
+def local_rewards(valid,goal,dead_end,copy,state_penalty=False):
     score=torch.where(valid,2*dead_end.long(),-1-dead_end.long())
     score=torch.where(copy,2*valid.long()-1,score)
+    if state_penalty:
+        return torch.where(goal & valid & ~copy,3,score).float()
     return torch.where(goal & ~copy,torch.where(valid,3,-3),score).float()
 
 
@@ -72,7 +74,7 @@ def pair_available_goals(probes,replay,rng):
     return count
 
 
-def local_update(model,probes,tok,normalize_dead=False):
+def local_update(model,probes,tok,normalize_dead=False,state_penalty=False):
     lp,legal=probe_logp(model,probes,tok)
     with torch.no_grad():
         proposal=.5*lp.exp()+.5/lp.size(1)
@@ -81,7 +83,7 @@ def local_update(model,probes,tok,normalize_dead=False):
         goals=a.new_tensor([q.actions.index(q.dst) for q,_,_,_ in probes])[:,None]
         at_dead=legal.new_tensor([dead(q,h,L) for q,h,L,_ in probes])[:,None]
         copy=legal.new_tensor([not h for _,h,_,_ in probes])[:,None]
-        score=local_rewards(valid,a==goals,at_dead,copy)
+        score=local_rewards(valid,a==goals,at_dead,copy,state_penalty)
         ratio=(lp-proposal.log()).gather(1,a)
         weights=ratio.exp()*(score-score.mean(1,keepdim=True))*(64/63)
         # Preserve the normalized start-copy objective from the parent.
@@ -140,7 +142,7 @@ def diagnostics(model,qs,rows,tok,fixed=None):
                 goal_available=available,goal_selected=selected),fixed
 
 
-def main(out,end,normalize_dead=False,paired=False,lr_scale=1.):
+def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False):
     start=48000
     assert end>start
     parent=ROOT/'rl_normalized_48000'
@@ -161,11 +163,14 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.):
     atomic_json(out/'config.json',dict(parent=str(src),sha256=hashlib.sha256(src.read_bytes()).hexdigest(),
         dataset=store.fingerprint,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         start=start,end=end,seed=cfg['seed'],queries=32,rollouts=8,local_draws=64,budget=None,
-        best_metric='multi_hop_full_reach',
+        best_metric='multi_hop_full_reach',state_penalty=state_penalty,
         copy_slots=4,max_failure_slots=14,ordinary=0,dead_end=2,goal=3,discount=1,
         normalize_dead=normalize_dead,paired=paired,lr=opt.param_groups[0]['lr']))
     train=Sampler(store,'train',tok,cfg['seed'],True)
     val=eval_questions(store,'val',tok)
+    if state_penalty:
+        from frontier_goal_panel import read_panel, score_panel
+        panel=read_panel(val)
     fixed=None;best=-1;replays=0;with_legal=0;pairs=0
     for step in range(start,end+1):
         if step>start:
@@ -175,11 +180,11 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.):
             # be reached by the Nth action or the trajectory has already failed.
             eps=episodes(model,qs,8,tok,False,FrontierEpisode,len(qs[0].actions))
             opt.zero_grad(set_to_none=True)
-            full_backward(model,qs,eps,tok,8,rewards=[terminal(e) for e in eps])
+            full_backward(model,qs,eps,tok,8,rewards=[terminal(e,state_penalty) for e in eps])
             probes,n=probes_for(qs,eps,rng,tok)
             if paired:
                 pairs+=pair_available_goals(probes,n,rng)
-            hits=local_update(model,probes,tok,normalize_dead)
+            hits=local_update(model,probes,tok,normalize_dead,state_penalty)
             replays+=n;with_legal+=hits[4:4+n].sum().item()
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step()
@@ -188,6 +193,8 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.):
         if step%1000==0 or step in (start+100,end):
             metrics,rows=evaluate(model,val,tok)
             diag,fixed=diagnostics(model,val,rows,tok,fixed)
+            if state_penalty:
+                atomic_json(out/f'goal_panel_{step}.json',score_panel(model,panel,tok))
             reach=metrics['multi_hop']['reach']
             score=reach[max(reach)]
             atomic_json(out/f'val_{step}.json',dict(step=step,metrics=metrics,dead=diag,
@@ -219,6 +226,7 @@ if __name__=='__main__':
     p.add_argument('--end',type=int,default=72000)
     p.add_argument('--normalize-dead',action='store_true')
     p.add_argument('--paired',action='store_true')
+    p.add_argument('--state-penalty',action='store_true')
     p.add_argument('--lr-scale',type=float,choices=(1.,.25),default=1.)
     args=p.parse_args()
-    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale)
+    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty)
