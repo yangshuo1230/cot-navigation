@@ -21,13 +21,16 @@ def dead(q,h,legal):
 
 
 class StepEpisode(FrontierEpisode):
+    uniform_illegal=False
     def __init__(self,q):
         super().__init__(q)
         self.rewards=[]
 
     def take(self,action,tok):
         valid=action in self.legal
-        if not self.actions:
+        if self.uniform_illegal and not valid:
+            reward=-3
+        elif not self.actions:
             reward=1 if valid else -1
         elif action==self.q.dst:
             reward=3 if valid else -3
@@ -42,13 +45,58 @@ class StepEpisode(FrontierEpisode):
         return np.cumsum(self.rewards[::-1])[::-1]
 
 
-def behavior(qs,rows,tok):
+class UniformPenaltyEpisode(StepEpisode):
+    uniform_illegal=True
+
+
+@torch.no_grad()
+def first_expansion_audit(model,qs,eps,returns,tok,k):
+    probes=[(q,[q.src],q.adj[q.src]-{q.src},'expand') for q in qs]
+    lp,legal=probe_logp(model,probes,tok)
+    p=lp.exp()
+    sources=torch.tensor([q.actions.index(q.src) for q in qs],device=p.device)
+    repeat_p=p.gather(1,sources[:,None]).flatten().tolist()
+    legal_p=(p*legal).sum(1).tolist()
+    audit={}
+    for j,q in enumerate(qs):
+        if q.src==q.dst:
+            continue
+        start=j*k
+        # Match full_backward's zero padding for a sibling that missed the start.
+        G=[r[1].item() if len(r)>1 else 0 for r in returns[start:start+k]]
+        total=sum(G)
+        for group in ('all','one' if q.dst in q.adj[q.src] else 'multi'):
+            row=audit.setdefault(group,dict(groups=0,tied=0,sampled=0))
+            row['groups']+=1
+            row['tied']+=min(G)==max(G)
+            for label,prob in [('repeat',repeat_p[j]),('legal',legal_p[j])]:
+                rec=row.setdefault(label,dict(prob_sum=0.,n=0,return_sum=0.,adv_sum=0.,positive=0,zero=0))
+                rec['prob_sum']+=prob
+                for ep,g in zip(eps[start:start+k],G):
+                    if len(ep.actions)<2:
+                        continue
+                    a=ep.actions[1]
+                    keep=a==q.src if label=='repeat' else a in probes[j][2]
+                    if keep:
+                        advantage=(k*g-total)/(k-1)
+                        rec['n']+=1
+                        rec['return_sum']+=g
+                        rec['adv_sum']+=advantage
+                        rec['positive']+=advantage>0
+                        rec['zero']+=advantage==0
+            row['sampled']+=sum(len(ep.actions)>1 for ep in eps[start:start+k])
+    for row in audit.values():
+        row['tie_rate']=row['tied']/row['groups']
+    return audit
+
+
+def behavior(qs,rows,tok,episode_type=StepEpisode):
     stats=dict(after_switch=0,next_legal=0,skipped_then_success=0,skipped_then_failed=0,
                success_extra_steps=0,success_dead_switches=0)
     for q,(_,actions,_,success) in zip(qs,rows,strict=True):
         if q.dst==q.src or q.dst in q.adj[q.src]:
             continue
-        ep=StepEpisode(q)
+        ep=episode_type(q)
         skipped=False
         for a in actions:
             if ep.rewards and ep.rewards[-1]==2:
@@ -196,7 +244,7 @@ def diagnostics(model,qs,rows,tok,fixed=None):
                 goal_available=available,goal_selected=selected),fixed
 
 
-def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None):
+def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None,uniform_illegal=False):
     start=48000
     assert end>start
     parent=ROOT/'rl_normalized_48000'
@@ -218,7 +266,7 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         dataset=store.fingerprint,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         start=start,end=end,seed=cfg['seed'],queries=32,rollouts=8,local_draws=64,budget=None,
         best_metric='multi_hop_full_reach',state_penalty=state_penalty,
-        rtg=rtg,local_probes=0 if rtg=='only' else 32,
+        rtg=rtg,uniform_illegal=uniform_illegal,local_probes=0 if rtg=='only' else 32,
         copy_slots=0 if rtg=='only' else 4,max_failure_slots=0 if rtg=='only' else 14,ordinary=0,dead_end=2,goal=3,discount=1,
         normalize_dead=normalize_dead,paired=paired,lr=opt.param_groups[0]['lr']))
     train=Sampler(store,'train',tok,cfg['seed'],True)
@@ -227,16 +275,22 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         from frontier_goal_panel import read_panel, score_panel
         panel=read_panel(val)
     fixed=None;best=-1;replays=0;with_legal=0;pairs=0
+    episode_type=UniformPenaltyEpisode if uniform_illegal else StepEpisode if rtg else FrontierEpisode
     for step in range(start,end+1):
         if step>start:
             rng=train.rng=np.random.default_rng([cfg['seed'],step])
             qs=[nodes_only(train.question(1)) for _ in range(32)]
             # Each legal action consumes a distinct node. A reachable goal must
             # be reached by the Nth action or the trajectory has already failed.
-            eps=episodes(model,qs,8,tok,False,StepEpisode if rtg else FrontierEpisode,len(qs[0].actions))
+            eps=episodes(model,qs,8,tok,False,episode_type,len(qs[0].actions))
             opt.zero_grad(set_to_none=True)
             if rtg:
-                full_backward(model,qs,eps,tok,8,step_returns=[e.returns() for e in eps])
+                returns=[e.returns() for e in eps]
+                if uniform_illegal and step<=start+1000:
+                    audit=first_expansion_audit(model,qs,eps,returns,tok,8)
+                    with (out/'first_expansion.jsonl').open('a') as stream:
+                        print(json.dumps(dict(step=step,groups=audit)),file=stream)
+                full_backward(model,qs,eps,tok,8,step_returns=returns)
             else:
                 full_backward(model,qs,eps,tok,8,rewards=[terminal(e,state_penalty) for e in eps])
             n=0
@@ -254,7 +308,7 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
             metrics,rows=evaluate(model,val,tok)
             diag,fixed=diagnostics(model,val,rows,tok,fixed)
             if rtg:
-                diag['behavior']=behavior(val,rows,tok)
+                diag['behavior']=behavior(val,rows,tok,episode_type)
             if state_penalty or rtg:
                 atomic_json(out/f'goal_panel_{step}.json',score_panel(model,panel,tok))
             reach=metrics['multi_hop']['reach']
@@ -280,7 +334,7 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         metrics,rows=evaluate(model,qs,tok)
         diag,_=diagnostics(model,qs,rows,tok)
         if rtg:
-            diag['behavior']=behavior(qs,rows,tok)
+            diag['behavior']=behavior(qs,rows,tok,episode_type)
         atomic_json(out/f'{name}_test.json',dict(step=chosen,metrics=metrics,dead=diag,rows=rows))
 
 
@@ -292,8 +346,11 @@ if __name__=='__main__':
     p.add_argument('--paired',action='store_true')
     p.add_argument('--state-penalty',action='store_true')
     p.add_argument('--rtg',choices=('only','with-local'))
+    p.add_argument('--uniform-illegal',action='store_true')
     p.add_argument('--lr-scale',type=float,choices=(1.,.25),default=1.)
     args=p.parse_args()
     if args.rtg and args.state_penalty:
         p.error('RTG uses the -3 premature goal penalty')
-    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg)
+    if args.uniform_illegal and args.rtg!='only':
+        p.error('uniform illegal penalty is implemented for pure rollout')
+    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg,args.uniform_illegal)
