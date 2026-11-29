@@ -1,5 +1,6 @@
 """N64 continuation with undiscounted arrival and dead-end recovery rewards."""
 import argparse
+from dataclasses import replace
 import hashlib
 import json
 import subprocess
@@ -53,7 +54,26 @@ def local_rewards(valid,goal,dead_end,copy):
     return torch.where(goal & ~copy,torch.where(valid,3,-3),score).float()
 
 
-def local_update(model,probes,tok):
+def pair_available_goals(probes,replay,rng):
+    # Keep the original failed prefix and spend a reference slot on its twin.
+    slots=list(range(4+replay,len(probes)))
+    rng.shuffle(slots)
+    count=0
+    for i in rng.permutation(replay):
+        q,h,legal,kind=probes[4+i]
+        if q.dst in legal or not legal:
+            continue
+        goal=int(rng.choice(sorted(legal)))
+        assert q.prompt[-2]==q.dst and goal not in h
+        twin=replace(q,dst=goal,prompt=q.prompt[:-2]+[goal,q.prompt[-1]])
+        probes[slots.pop()]=(twin,h,legal,kind)
+        count+=1
+        if count==7 or not slots:
+            break
+    return count
+
+
+def local_update(model,probes,tok,normalize_dead=False):
     lp,legal=probe_logp(model,probes,tok)
     with torch.no_grad():
         proposal=.5*lp.exp()+.5/lp.size(1)
@@ -70,6 +90,12 @@ def local_update(model,probes,tok):
         weights[copy_rows]=0
         hit=copy_rows & valid.any(1)
         weights[hit]=64*ratio[hit].masked_fill(~valid[hit],-torch.inf).softmax(1)
+        if normalize_dead:
+            # Preserve the tiered gradient and mix in the parent's sampled
+            # log-success update only when a legal switch was actually drawn.
+            rows=(at_dead & ~legal.gather(1,goals))[:,0] & valid.any(1)
+            positive=64*ratio[rows].masked_fill(~valid[rows],-torch.inf).softmax(1)
+            weights[rows]=.5*(weights[rows]+positive)
     (-.5*(weights*lp.gather(1,a)).mean()).backward()
     return valid.any(1)
 
@@ -91,16 +117,30 @@ def diagnostics(model,qs,rows,tok,fixed=None):
                 break
             ep.take(a,tok)
     fixed=panel if fixed is None else fixed
-    fixed_hits=0
+    fixed_hits=fixed_early=available=selected=0
+    for q,(_,actions,_,_) in zip(qs,rows,strict=True):
+        if q.dst==q.src or q.dst in q.adj[q.src]:
+            continue
+        ep=FrontierEpisode(q)
+        for a in actions[:16]:
+            if ep.seen and q.dst in ep.legal:
+                available+=1
+                selected+=a==q.dst
+                break
+            ep.take(a,tok)
     with torch.no_grad():
         for j in range(0,len(fixed),64):
             lp,mask=probe_logp(model,fixed[j:j+64],tok)
-            fixed_hits+=mask.gather(1,lp.argmax(1,keepdim=True)).sum().item()
+            chosen=lp.argmax(1,keepdim=True)
+            fixed_hits+=mask.gather(1,chosen).sum().item()
+            fixed_early+=sum(q.actions[k]==q.dst for (q,_,_,_),k in
+                             zip(fixed[j:j+64],chosen.flatten().tolist()))
     return dict(own=len(panel),switched=correct,premature=premature,
-                fixed=len(fixed),fixed_switched=fixed_hits),fixed
+                fixed=len(fixed),fixed_switched=fixed_hits,fixed_premature=fixed_early,
+                goal_available=available,goal_selected=selected),fixed
 
 
-def main(out,end):
+def main(out,end,normalize_dead=False,paired=False,lr_scale=1.):
     start=48000
     assert end>start
     parent=ROOT/'rl_normalized_48000'
@@ -115,14 +155,17 @@ def main(out,end):
     model.load_state_dict(ck['model'])
     opt=torch.optim.AdamW(model.parameters(),lr=.0001,weight_decay=0)
     opt.load_state_dict(ck['optimizer'])
+    for group in opt.param_groups:
+        group['lr']*=lr_scale
     torch.cuda.set_rng_state(ck['rng'])
     atomic_json(out/'config.json',dict(parent=str(src),sha256=hashlib.sha256(src.read_bytes()).hexdigest(),
         dataset=store.fingerprint,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         start=start,end=end,seed=cfg['seed'],queries=32,rollouts=8,local_draws=64,budget=15,
-        copy_slots=4,max_failure_slots=14,ordinary=0,dead_end=2,goal=3,discount=1))
+        copy_slots=4,max_failure_slots=14,ordinary=0,dead_end=2,goal=3,discount=1,
+        normalize_dead=normalize_dead,paired=paired,lr=opt.param_groups[0]['lr']))
     train=Sampler(store,'train',tok,cfg['seed'],True)
     val=eval_questions(store,'val',tok)
-    fixed=None;best=-1;replays=0;with_legal=0
+    fixed=None;best=-1;replays=0;with_legal=0;pairs=0
     for step in range(start,end+1):
         if step>start:
             rng=train.rng=np.random.default_rng([cfg['seed'],step])
@@ -131,7 +174,9 @@ def main(out,end):
             opt.zero_grad(set_to_none=True)
             full_backward(model,qs,eps,tok,8,rewards=[terminal(e) for e in eps])
             probes,n=probes_for(qs,eps,rng,tok)
-            hits=local_update(model,probes,tok)
+            if paired:
+                pairs+=pair_available_goals(probes,n,rng)
+            hits=local_update(model,probes,tok,normalize_dead)
             replays+=n;with_legal+=hits[4:4+n].sum().item()
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step()
@@ -142,7 +187,7 @@ def main(out,end):
             diag,fixed=diagnostics(model,val,rows,tok,fixed)
             score=metrics['multi_hop']['reach'][15]
             atomic_json(out/f'val_{step}.json',dict(step=step,metrics=metrics,dead=diag,
-                        replay_rows=replays,replay_with_legal=with_legal))
+                        replay_rows=replays,replay_with_legal=with_legal,paired_rows=pairs))
             print(step,score,diag,flush=True)
             names=['best'] if score>best else []
             best=max(best,score)
@@ -168,5 +213,8 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('--out',type=Path,default=ROOT/'tiered_dead_72k')
     p.add_argument('--end',type=int,default=72000)
+    p.add_argument('--normalize-dead',action='store_true')
+    p.add_argument('--paired',action='store_true')
+    p.add_argument('--lr-scale',type=float,choices=(1.,.25),default=1.)
     args=p.parse_args()
-    main(args.out,args.end)
+    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale)
