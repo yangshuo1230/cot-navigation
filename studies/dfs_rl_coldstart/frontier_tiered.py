@@ -244,7 +244,7 @@ def diagnostics(model,qs,rows,tok,fixed=None):
                 goal_available=available,goal_selected=selected),fixed
 
 
-def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None,uniform_illegal=False):
+def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None,uniform_illegal=False,resume_step=None):
     start=48000
     assert end>start
     parent=ROOT/'rl_normalized_48000'
@@ -253,7 +253,8 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
     ck=torch.load(src,map_location='cpu',weights_only=False)
     store=ContextStore(ROOT/'hard_n64')
     assert cfg['dataset']==store.fingerprint and ck['step']==start
-    out.mkdir(parents=True,exist_ok=False)
+    if resume_step is None:
+        out.mkdir(parents=True,exist_ok=False)
     tok=Tokenizer(256,enable_stop=True)
     model=TransformerLM(len(tok),6,1,128,512,4096,dropout=0).cuda()
     model.load_state_dict(ck['model'])
@@ -262,13 +263,19 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
     for group in opt.param_groups:
         group['lr']*=lr_scale
     torch.cuda.set_rng_state(ck['rng'])
-    atomic_json(out/'config.json',dict(parent=str(src),sha256=hashlib.sha256(src.read_bytes()).hexdigest(),
+    config=dict(parent=str(src),sha256=hashlib.sha256(src.read_bytes()).hexdigest(),
         dataset=store.fingerprint,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         start=start,end=end,seed=cfg['seed'],queries=32,rollouts=8,local_draws=64,budget=None,
         best_metric='multi_hop_full_reach',state_penalty=state_penalty,
         rtg=rtg,uniform_illegal=uniform_illegal,local_probes=0 if rtg=='only' else 32,
         copy_slots=0 if rtg=='only' else 4,max_failure_slots=0 if rtg=='only' else 14,ordinary=0,dead_end=2,goal=3,discount=1,
-        normalize_dead=normalize_dead,paired=paired,lr=opt.param_groups[0]['lr']))
+        normalize_dead=normalize_dead,paired=paired,lr=opt.param_groups[0]['lr'])
+    if resume_step is None:
+        atomic_json(out/'config.json',config)
+    else:
+        saved=json.loads((out/'config.json').read_text())
+        if any(saved.get(key)!=value for key,value in config.items() if key!='git'):
+            raise ValueError('Resume configuration differs from saved run')
     train=Sampler(store,'train',tok,cfg['seed'],True)
     val=eval_questions(store,'val',tok)
     if state_penalty or rtg:
@@ -276,7 +283,23 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         panel=read_panel(val)
     fixed=None;best=-1;replays=0;with_legal=0;pairs=0
     episode_type=UniformPenaltyEpisode if uniform_illegal else StepEpisode if rtg else FrontierEpisode
-    for step in range(start,end+1):
+    first=start
+    if resume_step is not None:
+        assert start+1000<=resume_step<end
+        history=sorted((json.loads(p.read_text()) for p in out.glob('val_*.json')),key=lambda x:x['step'])
+        assert history[-1]['step']==resume_step
+        _,rows=evaluate(model,val,tok)
+        _,fixed=diagnostics(model,val,rows,tok)
+        best=max(x['metrics']['multi_hop']['reach']['63'] for x in history)
+        last=history[-1]
+        replays,with_legal,pairs=(last[key] for key in ('replay_rows','replay_with_legal','paired_rows'))
+        ck=torch.load(out/f'step_{resume_step}.pt',map_location='cpu',weights_only=False)
+        assert ck['step']==resume_step
+        model.load_state_dict(ck['model'])
+        opt.load_state_dict(ck['optimizer'])
+        torch.cuda.set_rng_state(ck['rng'])
+        first=resume_step+1
+    for step in range(first,end+1):
         if step>start:
             rng=train.rng=np.random.default_rng([cfg['seed'],step])
             qs=[nodes_only(train.question(1)) for _ in range(32)]
@@ -302,7 +325,7 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
                 replays+=n;with_legal+=hits[4:4+n].sum().item()
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step()
-            if step==start+1:
+            if step==start+1 or step==first:
                 print('first update',step,'failure probes',n,flush=True)
         if step%1000==0 or step in (start+100,end):
             metrics,rows=evaluate(model,val,tok)
@@ -347,10 +370,11 @@ if __name__=='__main__':
     p.add_argument('--state-penalty',action='store_true')
     p.add_argument('--rtg',choices=('only','with-local'))
     p.add_argument('--uniform-illegal',action='store_true')
+    p.add_argument('--resume-step',type=int)
     p.add_argument('--lr-scale',type=float,choices=(1.,.25),default=1.)
     args=p.parse_args()
     if args.rtg and args.state_penalty:
         p.error('RTG uses the -3 premature goal penalty')
     if args.uniform_illegal and args.rtg!='only':
         p.error('uniform illegal penalty is implemented for pure rollout')
-    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg,args.uniform_illegal)
+    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg,args.uniform_illegal,args.resume_step)
