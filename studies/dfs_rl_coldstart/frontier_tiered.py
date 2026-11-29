@@ -20,6 +20,60 @@ def dead(q,h,legal):
     return bool(h and legal and not (q.adj[h[-1]]-set(h)))
 
 
+class StepEpisode(FrontierEpisode):
+    def __init__(self,q):
+        super().__init__(q)
+        self.rewards=[]
+
+    def take(self,action,tok):
+        valid=action in self.legal
+        if not self.actions:
+            reward=1 if valid else -1
+        elif action==self.q.dst:
+            reward=3 if valid else -3
+        elif dead(self.q,self.actions,self.legal):
+            reward=2 if valid else -2
+        else:
+            reward=0 if valid else -1
+        self.rewards.append(reward)
+        super().take(action,tok)
+
+    def returns(self):
+        return np.cumsum(self.rewards[::-1])[::-1]
+
+
+def behavior(qs,rows,tok):
+    stats=dict(after_switch=0,next_legal=0,skipped_then_success=0,skipped_then_failed=0,
+               success_extra_steps=0,success_dead_switches=0)
+    for q,(_,actions,_,success) in zip(qs,rows,strict=True):
+        if q.dst==q.src or q.dst in q.adj[q.src]:
+            continue
+        ep=StepEpisode(q)
+        skipped=False
+        for a in actions:
+            if ep.rewards and ep.rewards[-1]==2:
+                stats['after_switch']+=1
+                stats['next_legal']+=a in ep.legal
+            skipped |= bool(ep.seen and q.dst in ep.legal and a!=q.dst)
+            ep.take(a,tok)
+        if skipped:
+            stats['skipped_then_success' if success else 'skipped_then_failed']+=1
+        if success:
+            frontier={q.src}
+            visited=set(frontier)
+            distance=0
+            while q.dst not in frontier:
+                frontier=set().union(*(q.adj[v] for v in frontier))-visited
+                assert frontier
+                visited.update(frontier)
+                distance+=1
+            stats['success_extra_steps']+=len(actions)-1-distance
+            stats['success_dead_switches']+=ep.rewards.count(2)
+        key='success' if success else 'failure'
+        stats[key+'_count']=stats.get(key+'_count',0)+1
+        stats[key+'_return_sum']=stats.get(key+'_return_sum',0)+sum(ep.rewards)
+    return stats
+
 def terminal(ep,state_penalty=False):
     if ep.success:
         return 3
@@ -142,7 +196,7 @@ def diagnostics(model,qs,rows,tok,fixed=None):
                 goal_available=available,goal_selected=selected),fixed
 
 
-def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False):
+def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None):
     start=48000
     assert end>start
     parent=ROOT/'rl_normalized_48000'
@@ -164,11 +218,12 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         dataset=store.fingerprint,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         start=start,end=end,seed=cfg['seed'],queries=32,rollouts=8,local_draws=64,budget=None,
         best_metric='multi_hop_full_reach',state_penalty=state_penalty,
-        copy_slots=4,max_failure_slots=14,ordinary=0,dead_end=2,goal=3,discount=1,
+        rtg=rtg,local_probes=0 if rtg=='only' else 32,
+        copy_slots=0 if rtg=='only' else 4,max_failure_slots=0 if rtg=='only' else 14,ordinary=0,dead_end=2,goal=3,discount=1,
         normalize_dead=normalize_dead,paired=paired,lr=opt.param_groups[0]['lr']))
     train=Sampler(store,'train',tok,cfg['seed'],True)
     val=eval_questions(store,'val',tok)
-    if state_penalty:
+    if state_penalty or rtg:
         from frontier_goal_panel import read_panel, score_panel
         panel=read_panel(val)
     fixed=None;best=-1;replays=0;with_legal=0;pairs=0
@@ -178,14 +233,19 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
             qs=[nodes_only(train.question(1)) for _ in range(32)]
             # Each legal action consumes a distinct node. A reachable goal must
             # be reached by the Nth action or the trajectory has already failed.
-            eps=episodes(model,qs,8,tok,False,FrontierEpisode,len(qs[0].actions))
+            eps=episodes(model,qs,8,tok,False,StepEpisode if rtg else FrontierEpisode,len(qs[0].actions))
             opt.zero_grad(set_to_none=True)
-            full_backward(model,qs,eps,tok,8,rewards=[terminal(e,state_penalty) for e in eps])
-            probes,n=probes_for(qs,eps,rng,tok)
-            if paired:
-                pairs+=pair_available_goals(probes,n,rng)
-            hits=local_update(model,probes,tok,normalize_dead,state_penalty)
-            replays+=n;with_legal+=hits[4:4+n].sum().item()
+            if rtg:
+                full_backward(model,qs,eps,tok,8,step_returns=[e.returns() for e in eps])
+            else:
+                full_backward(model,qs,eps,tok,8,rewards=[terminal(e,state_penalty) for e in eps])
+            n=0
+            if rtg!='only':
+                probes,n=probes_for(qs,eps,rng,tok)
+                if paired:
+                    pairs+=pair_available_goals(probes,n,rng)
+                hits=local_update(model,probes,tok,normalize_dead,state_penalty)
+                replays+=n;with_legal+=hits[4:4+n].sum().item()
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step()
             if step==start+1:
@@ -193,7 +253,9 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         if step%1000==0 or step in (start+100,end):
             metrics,rows=evaluate(model,val,tok)
             diag,fixed=diagnostics(model,val,rows,tok,fixed)
-            if state_penalty:
+            if rtg:
+                diag['behavior']=behavior(val,rows,tok)
+            if state_penalty or rtg:
                 atomic_json(out/f'goal_panel_{step}.json',score_panel(model,panel,tok))
             reach=metrics['multi_hop']['reach']
             score=reach[max(reach)]
@@ -217,6 +279,8 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
             model.load_state_dict(ck['model']);chosen=ck['step']
         metrics,rows=evaluate(model,qs,tok)
         diag,_=diagnostics(model,qs,rows,tok)
+        if rtg:
+            diag['behavior']=behavior(qs,rows,tok)
         atomic_json(out/f'{name}_test.json',dict(step=chosen,metrics=metrics,dead=diag,rows=rows))
 
 
@@ -227,6 +291,9 @@ if __name__=='__main__':
     p.add_argument('--normalize-dead',action='store_true')
     p.add_argument('--paired',action='store_true')
     p.add_argument('--state-penalty',action='store_true')
+    p.add_argument('--rtg',choices=('only','with-local'))
     p.add_argument('--lr-scale',type=float,choices=(1.,.25),default=1.)
     args=p.parse_args()
-    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty)
+    if args.rtg and args.state_penalty:
+        p.error('RTG uses the -3 premature goal penalty')
+    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg)

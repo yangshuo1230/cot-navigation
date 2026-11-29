@@ -224,15 +224,26 @@ def episodes(model, qs, k, tok, greedy=False, episode_type=Episode, max_actions=
     return eps
 
 
-def full_backward(model, qs, eps, tok, k, rewards=None):
-    if rewards is None:
-        rewards = [e.reward('B',.2) for e in eps]
-    rewards = np.asarray(rewards).reshape(len(qs),k)
+def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None):
+    if step_returns is None:
+        if rewards is None:
+            rewards = [e.reward('B',.2) for e in eps]
+        rewards = np.asarray(rewards).reshape(len(qs),k,1)
+    else:
+        assert rewards is None
+        width=max(map(len,step_returns))
+        rewards=np.zeros((len(eps),width))
+        for i,(ep,returns) in enumerate(zip(eps,step_returns,strict=True)):
+            assert len(ep.actions)==len(returns)
+            rewards[i,:len(returns)]=returns
+        rewards=rewards.reshape(len(qs),k,width)
+    # Other rollouts have zero remaining return after they terminate.
     adv = (rewards-rewards.mean(1,keepdims=True))*k/(k-1)
     weights = Counter()
-    for i,(e,a) in enumerate(zip(eps,adv.flatten())):
-        if abs(a)>1e-10:
-            weights[i//k,tuple(e.actions)] += float(a)
+    for i,(e,a) in enumerate(zip(eps,adv.reshape(len(eps),-1))):
+        a=a[:len(e.actions)]
+        if np.any(np.abs(a)>1e-10):
+            weights[i//k,tuple(e.actions)] += a
     keys=list(weights)
     for offset in range(0,len(keys),32):
         chunk=keys[offset:offset+32]
@@ -242,9 +253,11 @@ def full_backward(model, qs, eps, tok, k, rewards=None):
         logits=model(x)[:,-width:].float().gather(2,opts[:,None].expand(-1,width,-1)).log_softmax(2)
         actions=device_rows([[qs[j].actions.index(v) for v in a]+[0]*(width-len(a)) for j,a in chunk])
         valid=torch.arange(width,device='cuda')[None]<device_rows([len(a) for _,a in chunk])[:,None]
-        lp=(logits.gather(2,actions[:,:,None]).squeeze(2)*valid).sum(1)
-        w=torch.tensor([weights[key] for key in chunk],device='cuda',dtype=lp.dtype)
-        (-.5*(lp*w).sum()/len(eps)).backward()
+        lp=logits.gather(2,actions[:,:,None]).squeeze(2)*valid
+        w=np.zeros((len(chunk),width))
+        for row,key in enumerate(chunk):
+            w[row,:len(key[1])]=weights[key]
+        (-.5*(lp*torch.as_tensor(w,device=lp.device,dtype=lp.dtype)).sum()/len(eps)).backward()
     return float((np.ptp(rewards,axis=1)>0).mean())
 
 
