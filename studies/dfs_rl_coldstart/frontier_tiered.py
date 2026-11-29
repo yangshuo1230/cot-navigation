@@ -10,7 +10,6 @@ import numpy as np
 import torch
 
 from dfs_warm_rl import probe_logp
-from frontier_factorial import TrainEpisode
 from frontier_n64_goal import ROOT
 from frontier_rl import (ContextStore, FrontierEpisode, Sampler, Tokenizer, TransformerLM,
                          atomic_json, episodes, eval_questions, evaluate, full_backward,
@@ -44,7 +43,7 @@ def probes_for(qs,eps,rng,tok):
         probes.append(choices[rng.integers(len(choices))])
     replay=len(probes)-4
     for i in rng.choice(len(qs),32-len(probes),replace=False):
-        probes.append(reference_probe(qs[i],rng,tok,max_expansions=15))
+        probes.append(reference_probe(qs[i],rng,tok))
     return probes,replay
 
 
@@ -107,22 +106,23 @@ def diagnostics(model,qs,rows,tok,fixed=None):
         if q.dst==q.src or q.dst in q.adj[q.src]:
             continue
         ep=FrontierEpisode(q)
-        for a in actions[:16]:
+        for pos,a in enumerate(actions):
             if ep.seen and q.dst in ep.legal:
                 break
             if dead(q,ep.actions,ep.legal):
-                panel.append((q,ep.actions.copy(),ep.legal,'expand'))
+                panel.append((q,ep.actions.copy(),ep.legal,'expand',pos))
                 correct+=a in ep.legal
                 premature+=a==q.dst
                 break
             ep.take(a,tok)
-    fixed=panel if fixed is None else fixed
+    # Preserve the original 48k panel while measuring self-generated traces in full.
+    fixed=[row[:4] for row in panel if row[4]<16] if fixed is None else fixed
     fixed_hits=fixed_early=available=selected=0
     for q,(_,actions,_,_) in zip(qs,rows,strict=True):
         if q.dst==q.src or q.dst in q.adj[q.src]:
             continue
         ep=FrontierEpisode(q)
-        for a in actions[:16]:
+        for a in actions:
             if ep.seen and q.dst in ep.legal:
                 available+=1
                 selected+=a==q.dst
@@ -160,7 +160,8 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.):
     torch.cuda.set_rng_state(ck['rng'])
     atomic_json(out/'config.json',dict(parent=str(src),sha256=hashlib.sha256(src.read_bytes()).hexdigest(),
         dataset=store.fingerprint,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
-        start=start,end=end,seed=cfg['seed'],queries=32,rollouts=8,local_draws=64,budget=15,
+        start=start,end=end,seed=cfg['seed'],queries=32,rollouts=8,local_draws=64,budget=None,
+        best_metric='multi_hop_full_reach',
         copy_slots=4,max_failure_slots=14,ordinary=0,dead_end=2,goal=3,discount=1,
         normalize_dead=normalize_dead,paired=paired,lr=opt.param_groups[0]['lr']))
     train=Sampler(store,'train',tok,cfg['seed'],True)
@@ -170,7 +171,9 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.):
         if step>start:
             rng=train.rng=np.random.default_rng([cfg['seed'],step])
             qs=[nodes_only(train.question(1)) for _ in range(32)]
-            eps=episodes(model,qs,8,tok,False,TrainEpisode,16)
+            # Each legal action consumes a distinct node. A reachable goal must
+            # be reached by the Nth action or the trajectory has already failed.
+            eps=episodes(model,qs,8,tok,False,FrontierEpisode,len(qs[0].actions))
             opt.zero_grad(set_to_none=True)
             full_backward(model,qs,eps,tok,8,rewards=[terminal(e) for e in eps])
             probes,n=probes_for(qs,eps,rng,tok)
@@ -185,7 +188,8 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.):
         if step%1000==0 or step in (start+100,end):
             metrics,rows=evaluate(model,val,tok)
             diag,fixed=diagnostics(model,val,rows,tok,fixed)
-            score=metrics['multi_hop']['reach'][15]
+            reach=metrics['multi_hop']['reach']
+            score=reach[max(reach)]
             atomic_json(out/f'val_{step}.json',dict(step=step,metrics=metrics,dead=diag,
                         replay_rows=replays,replay_with_legal=with_legal,paired_rows=pairs))
             print(step,score,diag,flush=True)
