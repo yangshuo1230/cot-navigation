@@ -226,7 +226,7 @@ def episodes(model, qs, k, tok, greedy=False, episode_type=Episode, max_actions=
     return eps
 
 
-def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None, temperature=1.):
+def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None, temperature=1., batch_episodes=None):
     if step_returns is None:
         if rewards is None:
             rewards = [e.reward('B',.2) for e in eps]
@@ -262,7 +262,7 @@ def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None, tempe
         w=np.zeros((len(chunk),width))
         for row,key in enumerate(chunk):
             w[row,:len(key[1])]=weights[key]
-        (-.5*(lp*torch.as_tensor(w,device=lp.device,dtype=lp.dtype)).sum()/len(eps)).backward()
+        (-.5*(lp*torch.as_tensor(w,device=lp.device,dtype=lp.dtype)).sum()/(batch_episodes or len(eps))).backward()
     return float((np.ptp(rewards,axis=1)>0).mean())
 
 
