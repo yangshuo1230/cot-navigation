@@ -22,6 +22,7 @@ def dead(q,h,legal):
 
 class StepEpisode(FrontierEpisode):
     uniform_illegal=False
+    ordinary_reward=0
     def __init__(self,q):
         super().__init__(q)
         self.rewards=[]
@@ -37,7 +38,7 @@ class StepEpisode(FrontierEpisode):
         elif dead(self.q,self.actions,self.legal):
             reward=2 if valid else -2
         else:
-            reward=0 if valid else -1
+            reward=self.ordinary_reward if valid else -1
         self.rewards.append(reward)
         super().take(action,tok)
 
@@ -47,6 +48,10 @@ class StepEpisode(FrontierEpisode):
 
 class UniformPenaltyEpisode(StepEpisode):
     uniform_illegal=True
+
+
+class ExpansionBonusEpisode(UniformPenaltyEpisode):
+    ordinary_reward=0.1
 
 
 @torch.no_grad()
@@ -259,7 +264,7 @@ def first_hop_validation(model,qs,tok):
     return dict(n=len(qs),legal_hits=legal_hits,repeat_hits=repeats,legal_probability=legal_mass/len(qs))
 
 
-def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None,uniform_illegal=False,resume_step=None,from_lookup=False):
+def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None,uniform_illegal=False,resume_step=None,from_lookup=False,expansion_bonus=False):
     start=0 if from_lookup else 48000
     assert end>start
     parent=ROOT/'rl_normalized_48000'
@@ -296,7 +301,7 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         start=start,end=end,seed=cfg['seed'],queries=32,rollouts=8,local_draws=64,budget=None,
         best_metric='multi_hop_full_reach',state_penalty=state_penalty,
         rtg=rtg,uniform_illegal=uniform_illegal,local_probes=0 if rtg=='only' else 32,
-        copy_slots=0 if rtg=='only' else 4,max_failure_slots=0 if rtg=='only' else 14,ordinary=0,dead_end=2,goal=3,discount=1,
+        copy_slots=0 if rtg=='only' else 4,max_failure_slots=0 if rtg=='only' else 14,ordinary=ExpansionBonusEpisode.ordinary_reward if expansion_bonus else 0,dead_end=2,goal=3,discount=1,
         normalize_dead=normalize_dead,paired=paired,lr=opt.param_groups[0]['lr'])
     if from_lookup:
         config.update(fresh_optimizer=True,data_step_offset=48000,sft_updates=20000)
@@ -312,6 +317,8 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         panel=read_panel(val)
     best=-1;replays=0;with_legal=0;pairs=0
     episode_type=UniformPenaltyEpisode if uniform_illegal else StepEpisode if rtg else FrontierEpisode
+    if expansion_bonus:
+        episode_type=ExpansionBonusEpisode
     first=start
     if resume_step is not None:
         assert start+1000<=resume_step<end
@@ -403,6 +410,7 @@ if __name__=='__main__':
     p.add_argument('--uniform-illegal',action='store_true')
     p.add_argument('--resume-step',type=int)
     p.add_argument('--from-lookup',action='store_true')
+    p.add_argument('--expansion-bonus',action='store_true')
     p.add_argument('--lr-scale',type=float,choices=(1.,.25),default=1.)
     args=p.parse_args()
     if args.rtg and args.state_penalty:
@@ -411,4 +419,6 @@ if __name__=='__main__':
         p.error('uniform illegal penalty is implemented for pure rollout')
     if args.from_lookup and not args.uniform_illegal:
         p.error('lookup comparison uses uniform illegal penalties')
-    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg,args.uniform_illegal,args.resume_step,args.from_lookup)
+    if args.expansion_bonus and not args.uniform_illegal:
+        p.error('expansion bonus requires uniform illegal penalties')
+    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg,args.uniform_illegal,args.resume_step,args.from_lookup,args.expansion_bonus)
