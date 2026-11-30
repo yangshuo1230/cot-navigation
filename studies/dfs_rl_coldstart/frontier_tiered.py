@@ -264,7 +264,7 @@ def first_hop_validation(model,qs,tok):
     return dict(n=len(qs),legal_hits=legal_hits,repeat_hits=repeats,legal_probability=legal_mass/len(qs))
 
 
-def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None,uniform_illegal=False,resume_step=None,from_lookup=False,expansion_bonus=False):
+def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None,uniform_illegal=False,resume_step=None,from_lookup=False,expansion_bonus=False,depth=6):
     start=0 if from_lookup else 48000
     assert end>start
     parent=ROOT/'rl_normalized_48000'
@@ -278,7 +278,6 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
     tok=Tokenizer(256,enable_stop=True)
     model=TransformerLM(len(tok),6,1,128,512,4096,dropout=0).cuda()
     model.load_state_dict(ck['model'])
-    opt=torch.optim.AdamW(model.parameters(),lr=.0001,weight_decay=0)
     val=eval_questions(store,'val',tok)
     fixed=None
     if from_lookup:
@@ -287,11 +286,16 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         _,fixed=diagnostics(model,val,rows,tok)
         assert len(fixed)==140
         from frontier_rl import SOURCE
-        src=SOURCE
+        src=SOURCE.parent.parent/f'L{depth}'/SOURCE.name
         lookup=torch.load(src,map_location='cpu',weights_only=False)
-        assert lookup['updates']==20000 and hashlib.sha256(src.read_bytes()).hexdigest()==cfg['source_sha']
+        assert lookup['updates']==20000 and lookup['config']['depth']==depth
+        if depth==6:
+            assert hashlib.sha256(src.read_bytes()).hexdigest()==cfg['source_sha']
+        else:
+            model=TransformerLM(len(tok),depth,1,128,512,4096,dropout=0).cuda()
         model.load_state_dict(lookup['model'])
-    else:
+    opt=torch.optim.AdamW(model.parameters(),lr=.0001,weight_decay=0)
+    if not from_lookup:
         opt.load_state_dict(ck['optimizer'])
     for group in opt.param_groups:
         group['lr']*=lr_scale
@@ -305,6 +309,8 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         normalize_dead=normalize_dead,paired=paired,lr=opt.param_groups[0]['lr'])
     if from_lookup:
         config.update(fresh_optimizer=True,data_step_offset=48000,sft_updates=20000)
+        if depth!=6:
+            config['depth']=depth
     if resume_step is None:
         atomic_json(out/'config.json',config)
     else:
@@ -410,6 +416,7 @@ if __name__=='__main__':
     p.add_argument('--uniform-illegal',action='store_true')
     p.add_argument('--resume-step',type=int)
     p.add_argument('--from-lookup',action='store_true')
+    p.add_argument('--depth',type=int,choices=(6,12),default=6)
     p.add_argument('--expansion-bonus',action='store_true')
     p.add_argument('--lr-scale',type=float,choices=(1.,.25),default=1.)
     args=p.parse_args()
@@ -421,4 +428,6 @@ if __name__=='__main__':
         p.error('lookup comparison uses uniform illegal penalties')
     if args.expansion_bonus and not args.uniform_illegal:
         p.error('expansion bonus requires uniform illegal penalties')
-    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg,args.uniform_illegal,args.resume_step,args.from_lookup,args.expansion_bonus)
+    if args.depth!=6 and not args.from_lookup:
+        p.error('L12 requires an L12 lookup checkpoint')
+    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg,args.uniform_illegal,args.resume_step,args.from_lookup,args.expansion_bonus,args.depth)
