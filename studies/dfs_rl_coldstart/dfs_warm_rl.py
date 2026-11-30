@@ -195,7 +195,7 @@ def probe_logp(model, probes, tok):
 
 
 @torch.no_grad()
-def episodes(model, qs, k, tok, greedy=False, episode_type=Episode, max_actions=17):
+def episodes(model, qs, k, tok, greedy=False, episode_type=Episode, max_actions=17, temperature=1.):
     eps = [episode_type(q) for q in qs for _ in range(k)]
     live = list(range(len(eps)))
     for _ in range(max_actions):
@@ -210,6 +210,8 @@ def episodes(model, qs, k, tok, greedy=False, episode_type=Episode, max_actions=
         x = device_rows([qs[row].prompt+list(history) for row,history in keys])
         opts = device_rows([qs[row].actions for row,_ in keys])
         lp = torch.cat([next_logp(model,x[i:i+64],opts[i:i+64]) for i in range(0,len(x),64)])
+        if temperature!=1.:
+            lp=(lp/temperature).log_softmax(1)
         idx=device_rows(inverse)
         pick = lp.argmax(1)[idx,None] if greedy else lp.exp()[idx].multinomial(1)
         tokens = opts[idx].gather(1,pick).flatten().tolist()
@@ -224,7 +226,7 @@ def episodes(model, qs, k, tok, greedy=False, episode_type=Episode, max_actions=
     return eps
 
 
-def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None):
+def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None, temperature=1.):
     if step_returns is None:
         if rewards is None:
             rewards = [e.reward('B',.2) for e in eps]
@@ -250,7 +252,10 @@ def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None):
         width=max(len(a) for _,a in chunk)
         x=device_rows([qs[j].prompt+list(a[:-1])+[tok.pad]*(width-len(a)) for j,a in chunk])
         opts=device_rows([qs[j].actions for j,_ in chunk])
-        logits=model(x)[:,-width:].float().gather(2,opts[:,None].expand(-1,width,-1)).log_softmax(2)
+        logits=model(x)[:,-width:].float().gather(2,opts[:,None].expand(-1,width,-1))
+        if temperature!=1.:
+            logits=logits/temperature
+        logits=logits.log_softmax(2)
         actions=device_rows([[qs[j].actions.index(v) for v in a]+[0]*(width-len(a)) for j,a in chunk])
         valid=torch.arange(width,device='cuda')[None]<device_rows([len(a) for _,a in chunk])[:,None]
         lp=logits.gather(2,actions[:,:,None]).squeeze(2)*valid

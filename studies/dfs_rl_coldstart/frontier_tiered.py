@@ -1,6 +1,7 @@
 """N64 continuation with undiscounted arrival and dead-end recovery rewards."""
 import argparse
 from dataclasses import replace
+from collections import Counter
 import hashlib
 import json
 import subprocess
@@ -55,10 +56,10 @@ class ExpansionBonusEpisode(UniformPenaltyEpisode):
 
 
 @torch.no_grad()
-def first_expansion_audit(model,qs,eps,returns,tok,k):
+def first_expansion_audit(model,qs,eps,returns,tok,k,temperature=1.):
     probes=[(q,[q.src],q.adj[q.src]-{q.src},'expand') for q in qs]
     lp,legal=probe_logp(model,probes,tok)
-    p=lp.exp()
+    p=lp.exp() if temperature==1. else (lp/temperature).softmax(1)
     sources=torch.tensor([q.actions.index(q.src) for q in qs],device=p.device)
     repeat_p=p.gather(1,sources[:,None]).flatten().tolist()
     legal_p=(p*legal).sum(1).tolist()
@@ -264,7 +265,34 @@ def first_hop_validation(model,qs,tok):
     return dict(n=len(qs),legal_hits=legal_hits,repeat_hits=repeats,legal_probability=legal_mass/len(qs))
 
 
-def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None,uniform_illegal=False,resume_step=None,from_lookup=False,expansion_bonus=False,depth=6):
+def dead_sampling_counts(eps,k):
+    counts=Counter()
+    for offset in range(0,len(eps),k):
+        q=eps[offset].q
+        if q.dst==q.src or q.dst in q.adj[q.src]:
+            continue
+        prefixes={}
+        for ep in eps[offset:offset+k]:
+            seen=set()
+            legal={q.src}
+            for pos,action in enumerate(ep.actions):
+                if seen and q.dst not in legal and not (q.adj[ep.actions[pos-1]]-seen) and legal:
+                    h=tuple(ep.actions[:pos])
+                    valid=action in legal
+                    prefixes[h]=prefixes.get(h,0) | (1 if valid else 2)
+                    counts['visits']+=1
+                    counts['legal']+=valid
+                if action not in legal:
+                    break
+                seen.add(action)
+                legal=(legal|q.adj[action])-seen
+        counts['multi_questions']+=1
+        counts['prefixes']+=len(prefixes)
+        counts['mixed']+=sum(mask==3 for mask in prefixes.values())
+    return counts
+
+
+def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=False,rtg=None,uniform_illegal=False,resume_step=None,from_lookup=False,expansion_bonus=False,depth=6,rollouts=8,temperature=1.):
     start=0 if from_lookup else 48000
     assert end>start
     parent=ROOT/'rl_normalized_48000'
@@ -302,7 +330,7 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
     torch.cuda.set_rng_state(ck['rng'])
     config=dict(parent=str(src),sha256=hashlib.sha256(src.read_bytes()).hexdigest(),
         dataset=store.fingerprint,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
-        start=start,end=end,seed=cfg['seed'],queries=32,rollouts=8,local_draws=64,budget=None,
+        start=start,end=end,seed=cfg['seed'],queries=32,rollouts=rollouts,local_draws=64,budget=None,
         best_metric='multi_hop_full_reach',state_penalty=state_penalty,
         rtg=rtg,uniform_illegal=uniform_illegal,local_probes=0 if rtg=='only' else 32,
         copy_slots=0 if rtg=='only' else 4,max_failure_slots=0 if rtg=='only' else 14,ordinary=ExpansionBonusEpisode.ordinary_reward if expansion_bonus else 0,dead_end=2,goal=3,discount=1,
@@ -311,6 +339,8 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         config.update(fresh_optimizer=True,data_step_offset=48000,sft_updates=20000)
         if depth!=6:
             config['depth']=depth
+    if temperature!=1.:
+        config['train_temperature']=temperature
     if resume_step is None:
         atomic_json(out/'config.json',config)
     else:
@@ -326,6 +356,7 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
     if expansion_bonus:
         episode_type=ExpansionBonusEpisode
     first=start
+    sampled_dead=Counter()
     if resume_step is not None:
         assert start+1000<=resume_step<end
         history=sorted((json.loads(p.read_text()) for p in out.glob('val_*.json')),key=lambda x:x['step'])
@@ -347,17 +378,19 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
             qs=[nodes_only(train.question(1)) for _ in range(32)]
             # Each legal action consumes a distinct node. A reachable goal must
             # be reached by the Nth action or the trajectory has already failed.
-            eps=episodes(model,qs,8,tok,False,episode_type,len(qs[0].actions))
+            eps=episodes(model,qs,rollouts,tok,False,episode_type,len(qs[0].actions),temperature)
             opt.zero_grad(set_to_none=True)
             if rtg:
                 returns=[e.returns() for e in eps]
                 if uniform_illegal and step<=start+1000:
-                    audit=first_expansion_audit(model,qs,eps,returns,tok,8)
+                    audit=first_expansion_audit(model,qs,eps,returns,tok,rollouts,temperature)
                     with (out/'first_expansion.jsonl').open('a') as stream:
                         print(json.dumps(dict(step=step,groups=audit)),file=stream)
-                full_backward(model,qs,eps,tok,8,step_returns=returns)
+                full_backward(model,qs,eps,tok,rollouts,step_returns=returns,temperature=temperature)
+                if temperature!=1.:
+                    sampled_dead.update(dead_sampling_counts(eps,rollouts))
             else:
-                full_backward(model,qs,eps,tok,8,rewards=[terminal(e,state_penalty) for e in eps])
+                full_backward(model,qs,eps,tok,rollouts,rewards=[terminal(e,state_penalty) for e in eps],temperature=temperature)
             n=0
             if rtg!='only':
                 probes,n=probes_for(qs,eps,rng,tok)
@@ -372,6 +405,9 @@ def main(out,end,normalize_dead=False,paired=False,lr_scale=1.,state_penalty=Fal
         if step%1000==0 or step in (start+100,end):
             metrics,rows=evaluate(model,val,tok)
             diag,fixed=diagnostics(model,val,rows,tok,fixed)
+            if temperature!=1.:
+                diag['training_dead_since_last_eval']=dict(sampled_dead)
+                sampled_dead.clear()
             if from_lookup:
                 diag['first_hop']=first_hop_validation(model,val,tok)
             if rtg:
@@ -418,6 +454,8 @@ if __name__=='__main__':
     p.add_argument('--from-lookup',action='store_true')
     p.add_argument('--depth',type=int,choices=(6,12),default=6)
     p.add_argument('--expansion-bonus',action='store_true')
+    p.add_argument('--rollouts',type=int,choices=(8,16),default=8)
+    p.add_argument('--temperature',type=float,choices=(1.,2.,4.),default=1.)
     p.add_argument('--lr-scale',type=float,choices=(1.,.25),default=1.)
     args=p.parse_args()
     if args.rtg and args.state_penalty:
@@ -430,4 +468,4 @@ if __name__=='__main__':
         p.error('expansion bonus requires uniform illegal penalties')
     if args.depth!=6 and not args.from_lookup:
         p.error('L12 requires an L12 lookup checkpoint')
-    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg,args.uniform_illegal,args.resume_step,args.from_lookup,args.expansion_bonus,args.depth)
+    main(args.out,args.end,args.normalize_dead,args.paired,args.lr_scale,args.state_penalty,args.rtg,args.uniform_illegal,args.resume_step,args.from_lookup,args.expansion_bonus,args.depth,args.rollouts,args.temperature)
