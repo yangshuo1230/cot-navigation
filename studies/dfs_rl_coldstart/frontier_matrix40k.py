@@ -148,11 +148,13 @@ def score(model, qs, tok, cls):
     return dict(c),rows
 
 
-def main(depth,protocol,schedule):
+def main(depth,protocol,schedule,entropy_beta=0.):
     explicit = protocol=='explicit'
     curriculum = schedule=='course'
     cls = ParentEpisode if explicit else ExpansionBonusEpisode
     out=ROOT/f'matrix40k_L{depth}_{protocol}_{schedule}'
+    if entropy_beta:
+        out=out.with_name(f'{out.name}_entropy{entropy_beta:g}')
     tok=Tokenizer(256,enable_stop=True)
     torch.set_num_threads(2)
     torch.manual_seed(SEED)
@@ -160,12 +162,15 @@ def main(depth,protocol,schedule):
     samplers={n:Sampler(s,'train',tok,SEED,True) for n,s in stores.items()}
     val={n:eval_questions(stores[n],'val',tok) for n in (16,64)}
     reference=TransformerLM(len(tok),6,1,128,512,4096,dropout=0).cuda()
-    reference.load_state_dict(torch.load(ROOT/'rl_normalized_48000/step_48000.pt',map_location='cpu',weights_only=False)['model'])
+    panel_ck=torch.load(ROOT/'rl_normalized_48000/step_48000.pt',map_location='cpu',weights_only=False)
+    reference.load_state_dict(panel_ck['model'])
+    direct_rng=panel_ck['rng']
+    del panel_ck
     _,rows=evaluate(reference,val[64],tok)
     _,panel=diagnostics(reference,val[64],rows,tok)
     assert len(panel)==140
     del reference
-    start=20000 if not explicit and not curriculum else 0
+    start=20000 if not explicit and not curriculum and not entropy_beta else 0
     src=(ROOT/f'rtg_sft20k_L{depth}_bonus01_k16_T2_20k/step_20000.pt' if start
          else Path(f'outputs/n16_lookup_sft_20k/L{depth}/milestone_20000.pt'))
     model=TransformerLM(len(tok),depth,1,128,512,4096,dropout=0).cuda()
@@ -176,13 +181,15 @@ def main(depth,protocol,schedule):
     if start:
         opt.load_state_dict(ck['optimizer'])
         torch.cuda.set_rng_state(ck['rng'])
+    elif not explicit and not curriculum:
+        torch.cuda.set_rng_state(direct_rng)
     else:
         torch.cuda.manual_seed(SEED)
     del ck
     out.mkdir(exist_ok=False)
     atomic_json(out/'config.json',dict(depth=depth,protocol=protocol,schedule=schedule,start=start,end=40000,
         parent=str(src),sha256=hashlib.sha256(src.read_bytes()).hexdigest(),temperature=2,rollouts=16,queries=32,
-        seed=SEED,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
+        seed=SEED,entropy_beta=entropy_beta,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip(),
         pools={n:s.fingerprint for n,s in stores.items()}))
     exposure=Counter()
     for step in range(start,40001):
@@ -199,7 +206,7 @@ def main(depth,protocol,schedule):
                 qs=[nodes_only(sampler.question(1)) for _ in range(count)]
                 eps=episodes(model,qs,16,tok,False,cls,int(n)*(2 if explicit else 1),2.)
                 full_backward(model,qs,eps,tok,16,step_returns=[e.returns() for e in eps],
-                              temperature=2.,batch_episodes=512)
+                              temperature=2.,batch_episodes=512,entropy_beta=entropy_beta)
                 exposure[int(n)]+=count
             torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
             opt.step()
@@ -230,5 +237,6 @@ if __name__=='__main__':
     parser.add_argument('depth',type=int,choices=(6,12))
     parser.add_argument('protocol',choices=('implicit','explicit'))
     parser.add_argument('schedule',choices=('direct','course'))
+    parser.add_argument('--entropy-beta',type=float,choices=(0.,.01),default=0.)
     args=parser.parse_args()
-    main(args.depth,args.protocol,args.schedule)
+    main(args.depth,args.protocol,args.schedule,args.entropy_beta)

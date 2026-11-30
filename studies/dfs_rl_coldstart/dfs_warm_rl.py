@@ -226,7 +226,7 @@ def episodes(model, qs, k, tok, greedy=False, episode_type=Episode, max_actions=
     return eps
 
 
-def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None, temperature=1., batch_episodes=None):
+def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None, temperature=1., batch_episodes=None, entropy_beta=0.):
     if step_returns is None:
         if rewards is None:
             rewards = [e.reward('B',.2) for e in eps]
@@ -242,10 +242,14 @@ def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None, tempe
     # Other rollouts have zero remaining return after they terminate.
     adv = (rewards-rewards.mean(1,keepdims=True))*k/(k-1)
     weights = Counter()
+    multiplicity = Counter()
     for i,(e,a) in enumerate(zip(eps,adv.reshape(len(eps),-1))):
         a=a[:len(e.actions)]
-        if np.any(np.abs(a)>1e-10):
-            weights[i//k,tuple(e.actions)] += a
+        if entropy_beta or np.any(np.abs(a)>1e-10):
+            key = (i//k,tuple(e.actions))
+            weights[key] += a
+            if entropy_beta:
+                multiplicity[key] += 1
     keys=list(weights)
     for offset in range(0,len(keys),32):
         chunk=keys[offset:offset+32]
@@ -262,7 +266,12 @@ def full_backward(model, qs, eps, tok, k, rewards=None, step_returns=None, tempe
         w=np.zeros((len(chunk),width))
         for row,key in enumerate(chunk):
             w[row,:len(key[1])]=weights[key]
-        (-.5*(lp*torch.as_tensor(w,device=lp.device,dtype=lp.dtype)).sum()/(batch_episodes or len(eps))).backward()
+        objective = (lp*torch.as_tensor(w,device=lp.device,dtype=lp.dtype)).sum()
+        if entropy_beta:
+            entropy = -(logits.exp()*logits).sum(2)
+            copies = lp.new_tensor([multiplicity[key] for key in chunk])
+            objective = objective + entropy_beta*(entropy*valid*copies[:,None]).sum()
+        (-.5*objective/(batch_episodes or len(eps))).backward()
     return float((np.ptp(rewards,axis=1)>0).mean())
 
 
