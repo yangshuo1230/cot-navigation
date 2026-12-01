@@ -46,6 +46,25 @@ def rollout(decoder, qs, greedy=False):
     return seq,lp
 
 
+def evaluate_policy(out, step, split, stores, tok, decoder, explicit):
+    for n,store in stores.items():
+        path=out/f'{split}_n{n}_{step:05}.json'
+        if path.exists():continue
+        ids=store.indices(split)
+        if split=='val':
+            rng=np.random.default_rng(SEED)
+            ids=np.concatenate([rng.choice(ids[store.arrays['label'][ids]==y],64,replace=False) for y in (0,1)])
+        rows=[]
+        for off in range(0,len(ids),BATCH):
+            sub=ids[off:off+BATCH]
+            qs=[query(store,int(i),tok) for i in sub]
+            tokens,_=rollout(decoder,qs,True)
+            for i,q,t in zip(sub,qs,tokens):
+                joint,answer,valid=score(q,t,tok,explicit)
+                rows.append(dict(index=int(i),label=q.label,joint=bool(joint),answer=bool(answer),valid=bool(valid),length=len(t)))
+        atomic(path,lambda p:p.write_text(json.dumps(dict(step=step,n=len(rows),joint=sum(r['joint'] for r in rows),rows=rows))))
+
+
 def main(depth,protocol):
     tok=Tokenizer(256,enable_stop=True)
     explicit=protocol=='explicit'
@@ -80,22 +99,7 @@ def main(depth,protocol):
     decoder=Decoder(policy,tok)
 
     def evaluate(split):
-        for n,store in stores.items():
-            path=out/f'{split}_n{n}_{step:05}.json'
-            if path.exists():continue
-            ids=store.indices(split)
-            if split=='val':
-                rng=np.random.default_rng(SEED)
-                ids=np.concatenate([rng.choice(ids[store.arrays['label'][ids]==y],64,replace=False) for y in (0,1)])
-            rows=[]
-            for off in range(0,len(ids),BATCH):
-                sub=ids[off:off+BATCH]
-                qs=[query(store,int(i),tok) for i in sub]
-                tokens,_=rollout(decoder,qs,True)
-                for i,q,t in zip(sub,qs,tokens):
-                    joint,answer,valid=score(q,t,tok,explicit)
-                    rows.append(dict(index=int(i),label=q.label,joint=bool(joint),answer=bool(answer),valid=bool(valid),length=len(t)))
-            atomic(path,lambda p:p.write_text(json.dumps(dict(step=step,n=len(rows),joint=sum(r['joint'] for r in rows),rows=rows))))
+        evaluate_policy(out, step, split, stores, tok, decoder, explicit)
     evaluate('val')
     if step==0:evaluate('test')
     while step<50000:
