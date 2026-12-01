@@ -153,7 +153,7 @@ def evaluate(model,qs,tok,explicit):
     return dict(counts,loss=ce/tokens)
 
 
-def main(depth,protocol):
+def main(depth,protocol,resume=None,end=20000):
     explicit=protocol=='explicit'
     torch.manual_seed(0);torch.set_num_threads(2)
     tok=Tokenizer(256,enable_stop=True)
@@ -161,14 +161,22 @@ def main(depth,protocol):
     store=ContextStore(Path('../cot-navigation-unified/data/n64_short_v1/hard_n16_large'))
     sampler=Sampler(store,'train',tok,9117,True)
     opt=torch.optim.AdamW(model.parameters(),lr=3e-4,weight_decay=0.)
-    out=Path('outputs/n16_paired_frontier_sft_20k')/f'L{depth}_{protocol}'
+    start=0
+    if resume:
+        ck=torch.load(resume,map_location='cpu',weights_only=False)
+        start=ck['updates']
+        assert 0<start<end
+        assert (ck['config']['depth'],ck['config']['protocol'],ck['config']['data'])==(depth,protocol,store.fingerprint)
+        model.load_state_dict(ck['model'])
+        opt.load_state_dict(ck['optimizer'])
+    out=Path(f'outputs/n16_paired_frontier_sft_{end//1000}k')/f'L{depth}_{protocol}'
     out.mkdir(parents=True,exist_ok=False)
     atomic_json(out/'config.json',dict(protocol=protocol,depth=depth,seed=0,sampling_seed=9117,
-                n=16,batch=64,steps=20000,lr=.0003,warmup=100,weight_decay=0,
+                n=16,batch=64,steps=end,parent=str(resume) if resume else None,start=start,lr=.0003,warmup=100,weight_decay=0,
                 data=store.fingerprint,git=subprocess.check_output(['git','rev-parse','HEAD'],text=True).strip()))
     panels={name:[query(store,int(i),tok) for i in store.indices(name)] for name in ('val','test')}
     loss_sum=0.;token_count=0
-    for step in range(20001):
+    for step in range(start+1 if resume else 0,end+1):
         if step:
             sampler.rng=np.random.default_rng([9117,step])
             rng=random.Random(2*step);nav_rng=random.Random(2*step+1)
@@ -181,14 +189,14 @@ def main(depth,protocol):
             opt.param_groups[0]['lr']=3e-4*min(1.,step/100)
             opt.step()
             loss_sum+=loss.detach().item();token_count+=tokens
-            if step==1 or step%100==0:print('update',step,'token_ce',loss_sum/token_count,flush=True)
+            if step==start+1 or step%100==0:print('update',step,'token_ce',loss_sum/token_count,flush=True)
         if step in (0,100,500) or step%1000==0:
             metrics=evaluate(model,panels['val'],tok,explicit)
             metrics['train_loss']=loss_sum/token_count if token_count else None
             loss_sum=0.;token_count=0
             atomic_json(out/f'val_{step}.json',metrics)
             print('val',step,metrics,flush=True)
-        if step in (2000,5000,10000,15000,20000):
+        if step==2000 or step==end or (step and step%5000==0):
             temp=out/'writing.pt'
             torch.save(dict(updates=step,model=model.state_dict(),optimizer=opt.state_dict(),
                             config=json.loads((out/'config.json').read_text())),temp)
@@ -200,4 +208,6 @@ if __name__=='__main__':
     p=argparse.ArgumentParser()
     p.add_argument('depth',type=int,choices=(6,12))
     p.add_argument('protocol',choices=('implicit','explicit'))
-    a=p.parse_args();main(a.depth,a.protocol)
+    p.add_argument('--resume',type=Path)
+    p.add_argument('--end',type=int,default=20000)
+    a=p.parse_args();main(a.depth,a.protocol,a.resume,a.end)

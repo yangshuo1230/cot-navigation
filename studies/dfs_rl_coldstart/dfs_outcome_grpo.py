@@ -163,7 +163,7 @@ def main(args):
     opt=torch.optim.AdamW(model.parameters(),lr=1e-5,weight_decay=0.)
     step=batch=0
     saved=sorted(out.glob('grpo_?????.pt'))
-    if saved:
+    if saved and not args.test_parent:
         ck=torch.load(saved[-1],map_location='cpu',weights_only=False)
         model.load_state_dict(ck['model'])
         opt.load_state_dict(ck['optimizer'])
@@ -208,6 +208,9 @@ def main(args):
         atomic(path,lambda p:p.write_text(json.dumps(dict(step=step,n=len(rows),**counts,rows=rows))))
         print(split,step,len(rows),counts,flush=True)
 
+    if args.test_parent:
+        evaluate(0,'test')
+        return
     evaluate(step,'val')
     while step<10000:
         batch+=1
@@ -238,4 +241,5 @@ if __name__=='__main__':
     parser.add_argument('protocol',choices=['dfs_nodes','dfs_nodes_backtrack','dfs_state'])
     parser.add_argument('depth',type=int,choices=[6,12])
     parser.add_argument('out')
+    parser.add_argument('--test-parent',action='store_true')
     main(parser.parse_args())
