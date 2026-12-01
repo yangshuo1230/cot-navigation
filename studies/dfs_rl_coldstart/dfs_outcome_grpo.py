@@ -74,31 +74,31 @@ class Decoder:
         return logits
 
     @torch.no_grad()
-    def generate(self, qs, greedy=False):
+    def generate(self, qs, greedy=False, actions=None, limit=None):
         assert len(qs)==BATCH
         x=torch.tensor([q[0] for q in qs],device='cuda')
         n=x.size(1)
         pos=torch.arange(n,device='cuda').expand(BATCH,-1)
         self.cache.valid_length=n
         logits=self.model(x,positions=pos,cache=self.cache,cache_mode='prefill')[:,-1].float()
-        width=self.model.max_seq_len-n
+        width=min(self.model.max_seq_len-n,limit or self.model.max_seq_len)
         ids=torch.empty((BATCH,width),dtype=torch.long,device='cuda')
         old=torch.empty_like(ids,dtype=torch.float)
         done=torch.zeros(BATCH,dtype=torch.bool,device='cuda')
         lengths=torch.full((BATCH,),width,dtype=torch.long,device='cuda')
         pending=torch.zeros_like(done)
         for i in range(width):
+            if actions is not None:
+                logits=logits.gather(1,actions)
             lp=logits.log_softmax(-1)
-            ans=lp[:,[self.tok.no,self.tok.yes]].log_softmax(-1)
-            if greedy:
-                action=lp.argmax(-1)
-                answer=ans.argmax(-1)
+            if actions is not None:
+                pick=lp.argmax(-1) if greedy else (lp-torch.empty_like(lp).exponential_().log()).argmax(-1)
+                action=actions.gather(1,pick[:,None]).flatten()
+                chosen=lp.gather(1,pick[:,None]).flatten()
             else:
-                action=(lp-torch.empty_like(lp).exponential_().log()).argmax(-1)
-                answer=(ans-torch.empty_like(ans).exponential_().log()).argmax(-1)
-            action=torch.where(pending,torch.where(answer==1,self.tok.yes,self.tok.no),action)
+                action,chosen=self.full_action(lp,logits,pending,greedy)
             ids[:,i]=action
-            old[:,i]=torch.where(pending,ans.gather(1,answer[:,None])[:,0],lp.gather(1,action[:,None])[:,0])
+            old[:,i]=chosen
             terminal=(action==self.tok.yes)|(action==self.tok.no)|(action==self.tok.id('<EOS>'))
             lengths=torch.where(~done & terminal,i+1,lengths)
             done|=terminal
@@ -110,23 +110,45 @@ class Decoder:
         host=ids[:,:i+1].cpu().tolist()
         return [a[:l] for a,l in zip(host,count)],old[:,:i+1]
 
+    def full_action(self,lp,logits,pending,greedy):
+        ans=lp[:,[self.tok.no,self.tok.yes]].log_softmax(-1)
+        if greedy:
+            action=lp.argmax(-1)
+            answer=ans.argmax(-1)
+        else:
+            action=(lp-torch.empty_like(lp).exponential_().log()).argmax(-1)
+            answer=(ans-torch.empty_like(ans).exponential_().log()).argmax(-1)
+        action=torch.where(pending,torch.where(answer==1,self.tok.yes,self.tok.no),action)
+        return action,torch.where(pending,ans.gather(1,answer[:,None]).flatten(),lp.gather(1,action[:,None]).flatten())
 
-def train_pass(model,opt,qs,seq,old,adv,tok):
+
+def train_pass(model,opt,qs,seq,old,adv,tok,actions=None):
     opt.zero_grad(set_to_none=True)
     active=sorted(np.flatnonzero(adv),key=lambda j:len(seq[j]))
-    for off in range(0,len(active),4):
-        js=active[off:off+4]
+    lengths=sorted({len(qs[j][0]) for j in active})
+    chunks=[]
+    for length in lengths:
+        group=[j for j in active if len(qs[j][0])==length]
+        chunks.extend(group[k:k+4] for k in range(0,len(group),4))
+    for js in chunks:
         n=len(qs[js[0]][0])
         width=max(len(seq[j]) for j in js)
         targets=torch.tensor([seq[j]+[tok.pad]*(width-len(seq[j])) for j in js],device='cuda')
         x=torch.cat((torch.tensor([qs[j][0] for j in js],device='cuda'),targets[:,:-1]),1)
         with torch.autocast('cuda',dtype=torch.bfloat16):
             logits=model(x)[:,n-1:].float()
-        lp=logits.log_softmax(-1).gather(2,targets[:,:,None]).squeeze(2)
-        constrained=x[:,n-1:]==tok.id('<STOP>')
-        answer_logits=logits[:,:,[tok.no,tok.yes]].log_softmax(-1)
-        ans_lp=answer_logits.gather(2,(targets==tok.yes).long()[:,:,None]).squeeze(2)
-        lp=torch.where(constrained,ans_lp,lp)
+        if actions is not None:
+            mask=torch.zeros((len(js),logits.size(-1)),device='cuda',dtype=torch.bool)
+            mask.scatter_(1,torch.stack([actions[j] for j in js]),True)
+            logits=logits.masked_fill(~mask[:,None,:],float('-inf'))
+            lp=logits.log_softmax(-1).gather(2,targets[:,:,None]).squeeze(2)
+            lp=lp.masked_fill(targets==tok.pad,0.)
+        else:
+            lp=logits.log_softmax(-1).gather(2,targets[:,:,None]).squeeze(2)
+            constrained=x[:,n-1:]==tok.id('<STOP>')
+            answer_logits=logits[:,:,[tok.no,tok.yes]].log_softmax(-1)
+            ans_lp=answer_logits.gather(2,(targets==tok.yes).long()[:,:,None]).squeeze(2)
+            lp=torch.where(constrained,ans_lp,lp)
         lens=torch.tensor([len(seq[j]) for j in js],device='cuda')
         mask=torch.arange(width,device='cuda')[None,:]<lens[:,None]
         delta=torch.where(mask,lp-old[js,:width],0.)
@@ -163,8 +185,12 @@ def main(args):
     opt=torch.optim.AdamW(model.parameters(),lr=1e-5,weight_decay=0.)
     step=batch=0
     saved=sorted(out.glob('grpo_?????.pt'))
-    if saved and not args.test_parent:
-        ck=torch.load(saved[-1],map_location='cpu',weights_only=False)
+    resume=saved[-1] if saved else args.resume
+    if resume and not args.test_parent:
+        if not saved:
+            prior=json.loads((resume.parent/'config.json').read_text())
+            assert prior['sha256']==hashlib.sha256(ckpath.read_bytes()).hexdigest() and prior['dataset']==store.fingerprint
+        ck=torch.load(resume,map_location='cpu',weights_only=False)
         model.load_state_dict(ck['model'])
         opt.load_state_dict(ck['optimizer'])
         step,batch=ck['step'],ck['batch']
@@ -174,7 +200,9 @@ def main(args):
     decoder=Decoder(policy,tok)
     config=dict(protocol=args.protocol,depth=args.depth,parent=str(ckpath),sha256=hashlib.sha256(ckpath.read_bytes()).hexdigest(),
                 dataset=store.fingerprint,queries=QUERIES,rollouts=GROUP,seed=SEED,temperature=1,clip=.2,
-                passes=2,lr=1e-5,updates=10000,reward='completed_semantic_valid_and_correct',context=4096)
+                passes=2,lr=1e-5,updates=args.end,reward='completed_semantic_valid_and_correct',context=4096)
+    if args.resume:
+        config['resume']=str(args.resume)
     path=out/'config.json'
     if path.exists():
         assert json.loads(path.read_text())==config
@@ -212,7 +240,7 @@ def main(args):
         evaluate(0,'test')
         return
     evaluate(step,'val')
-    while step<10000:
+    while step<args.end:
         batch+=1
         rng=np.random.default_rng([SEED,batch])
         torch.manual_seed(SEED+batch)
@@ -241,5 +269,7 @@ if __name__=='__main__':
     parser.add_argument('protocol',choices=['dfs_nodes','dfs_nodes_backtrack','dfs_state'])
     parser.add_argument('depth',type=int,choices=[6,12])
     parser.add_argument('out')
+    parser.add_argument('--end',type=int,choices=(10000,50000),default=10000)
+    parser.add_argument('--resume',type=Path)
     parser.add_argument('--test-parent',action='store_true')
     main(parser.parse_args())
