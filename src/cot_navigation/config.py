@@ -101,6 +101,7 @@ class ProtocolConfig:
     # this many positions before max_seq_len, after <STOP> and YES/NO/EOS.
     cot_margin: int = 0
     trajectory_variants: int = 0  # offline randomized traces; 0 keeps legacy behavior
+    truncation_policy: str = "legacy"  # legacy | reject | prefix_only (no STOP/answer/EOS targets)
     enable_mistake: bool = False  # append MISTAKE without changing existing IDs
     mistake_rate: float = 0.0  # probability per training query exposure
     mistake_mask_errors: bool = True
@@ -108,6 +109,11 @@ class ProtocolConfig:
     mistake_cache_root: str = "data/mistake_v1"
     mistake_source: str = "synthetic"  # legacy single edits | observed model candidate fields
     natural_complex_share: float = 0.5  # prefer observed multi-edit/multi-event episodes
+    paired_clean_max_seq_len: int = 0  # reuse shorter immutable clean traces with longer repair context
+    paired_matched_sampling: bool = False  # common pool/ordinary exposure across corruption rates
+    paired_pool_fraction: float = 0.6
+    paired_max_events: int = 0  # 0: all observed errors; positive: cap per corrupted trajectory
+    paired_error_style: str = 'explicit'  # explicit retry | action-preserving implicit_revisit
 
 
 @dataclass
@@ -118,6 +124,7 @@ class TrainConfig:
     lr: float = 1e-3
     min_lr: float = 1e-4
     warmup_steps: int = 500
+    lr_decay_steps: int = 0  # 0 uses max_steps; otherwise hold min_lr after this step
     betas: tuple[float, float] = (0.9, 0.99)
     weight_decay: float = 0.01
     grad_clip: float = 1.0
@@ -126,6 +133,7 @@ class TrainConfig:
     eval_interval: int = 20000
     free_eval_interval: int = 0  # 0 follows eval_interval; independent expensive rollouts
     save_interval: int = 10000
+    save_steps: tuple[int, ...] = ()  # immutable milestone copies, independent of keep_last
     log_interval: int = 100
     microbatch_size: int = 0
     bucket_multiple: int = 64
@@ -135,6 +143,13 @@ class TrainConfig:
     # unavoidable rounding of an individual row to bucket_multiple.
     max_padding_fraction: float = 0.30
     compile_loss: bool = True
+    compile_model_loss: bool = False  # compile one forward/loss graph; same logical batch
+    flat_prepared_cache: bool = False
+    prepared_cache_root: str = ""  # optional verified derived cache tree
+    render_cache_limit: int = 0  # 0 preserves historical eager cache
+    semantic_evaluation: bool = False
+    evaluate_previous_stage: bool = False
+    trace_weight_policy: str = "fixed"  # fixed | actual_length
     persist_outputs: bool = True
     deterministic: bool = False
     stage: str = "context"
@@ -225,6 +240,8 @@ class AppConfig:
     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
 
     def validate(self) -> None:
+        _require(self.protocol.truncation_policy in {"legacy", "reject", "prefix_only"}, "truncation_policy")
+        _require(all(0 < x <= self.train.max_steps for x in self.train.save_steps), "save_steps")
         if self.evaluation.compile_generation is None:
             self.evaluation.compile_generation = not bool(self.model.swa_records)
         # Smoke is an ephemeral check, never a saved run, even with CLI overrides.
@@ -269,20 +286,43 @@ class AppConfig:
                 raise ConfigError(f"split {split_name} per shape ({per_shape}) must be even for 1:1 labels")
         if abs(sum(self.data.query_ratios) - 1.0) > 1e-6:
             raise ConfigError("query_ratios must sum to 1")
-        _require(self.protocol.name in {"direct", "path", "dfs_state", "bfs_state", "dfs_nodes", "bfs_nodes", "filler"}, "protocol.name")
+        _require(self.protocol.name in {"direct", "path", "dfs_state", "bfs_state", "dfs_nodes", "dfs_nodes_backtrack", "bfs_nodes", "bfs_nodes_expand", "filler"}, "protocol.name")
         _require(self.protocol.filler_tokens is None or self.protocol.filler_tokens > 0, "filler_tokens")
         _require(not self.protocol.negative_random_path or self.protocol.name == "path", "negative_random_path requires path")
-        _require(not self.protocol.random_search_order or self.protocol.name in {"dfs_state", "dfs_nodes", "bfs_state", "bfs_nodes"}, "random_search_order requires a search protocol")
+        _require(not self.protocol.random_search_order or self.protocol.name in {"dfs_state", "dfs_nodes", "dfs_nodes_backtrack", "bfs_state", "bfs_nodes", "bfs_nodes_expand"}, "random_search_order requires a search protocol")
         _require(0 <= self.protocol.cot_margin < self.model.max_seq_len, "cot_margin")
         _require(math.isfinite(self.protocol.mistake_rate) and 0 <= self.protocol.mistake_rate <= 1,
                  "mistake_rate must be in [0,1]")
         _require(self.protocol.enable_mistake or self.protocol.mistake_rate == 0,
                  "mistake_rate requires enable_mistake")
-        _require(self.protocol.mistake_source in {'synthetic', 'natural'}, 'mistake_source')
+        _require(self.protocol.mistake_source in {'synthetic', 'natural', 'natural_paired'}, 'mistake_source')
+        _require(self.protocol.paired_error_style in {'explicit','implicit_revisit'}, 'paired_error_style')
+        if self.protocol.paired_error_style == 'implicit_revisit':
+            _require(self.protocol.mistake_source == 'natural_paired' and self.protocol.name == 'dfs_state'
+                     and self.protocol.paired_matched_sampling and self.protocol.paired_max_events == 0
+                     and not self.protocol.mistake_mask_errors,
+                     'implicit revisit requires matched DFS natural pool with full loss and all eligible events')
+        _require(isinstance(self.protocol.paired_max_events, int) and self.protocol.paired_max_events >= 0,
+                 'paired_max_events must be a nonnegative integer')
+        _require(self.protocol.paired_max_events == 0 or self.protocol.mistake_source == 'natural_paired',
+                 'paired_max_events requires the paired natural pool')
+        if self.protocol.paired_matched_sampling:
+            _require(self.protocol.mistake_source == 'natural_paired' and self.protocol.enable_mistake,
+                     'matched sampling requires the paired natural pool')
+            _require(0 <= self.protocol.mistake_rate <= self.protocol.paired_pool_fraction <= 1,
+                     'matched pool exposure must cover the corruption rate')
+            _require(all(abs(x*10-round(x*10)) < 1e-8 for x in
+                         [self.protocol.mistake_rate,self.protocol.paired_pool_fraction]),
+                     'matched sampling uses exact tenths of query exposure')
+        _require(self.protocol.paired_clean_max_seq_len == 0 or
+                 (self.protocol.mistake_source == 'natural_paired' and
+                  0 < self.protocol.paired_clean_max_seq_len <= self.model.max_seq_len),
+                 'paired clean context must be positive and no larger than model context')
         _require(0 <= self.protocol.natural_complex_share <= 1, 'natural_complex_share')
-        _require(self.protocol.mistake_source != 'natural' or
-                 (self.protocol.enable_mistake and (not self.protocol.mistake_mask_errors or self.protocol.name in {'dfs_nodes','bfs_nodes'})),
-                 'natural candidate study uses MISTAKE with full trace supervision')
+        _require(self.protocol.mistake_source not in {'natural', 'natural_paired'} or
+                 (self.protocol.enable_mistake and (not self.protocol.mistake_mask_errors or
+                  self.protocol.mistake_source == 'natural_paired' or self.protocol.name in {'dfs_nodes','bfs_nodes'})),
+                 'natural candidate study requires MISTAKE; masking state errors requires a paired pool')
         if self.protocol.enable_mistake:
             _require(self.data.knowledge == "context_graph" and self.protocol.name in {"dfs_state", "bfs_state", "dfs_nodes", "bfs_nodes"}
                      and self.protocol.trajectory_variants > 0 and bool(self.train.scale_roots),
@@ -325,6 +365,15 @@ class AppConfig:
             raise ConfigError("layers/heads must be positive")
         _require(self.model.tie_embeddings, "this project ties embeddings; set tie_embeddings true")
         _require(self.train.bucket_multiple >= 1, "bucket_multiple")
+        _require(not self.train.semantic_evaluation or self.data.knowledge == "context_graph",
+                 "semantic_evaluation currently requires context_graph")
+        _require(not (self.train.semantic_evaluation and self.protocol.enable_mistake)
+                 or self.protocol.name in {"dfs_state", "bfs_state"}, "correction replay requires state protocol")
+        _require(self.train.trace_weight_policy in {"fixed", "actual_length"}, "trace_weight_policy")
+        _require(self.train.render_cache_limit >= 0, "render_cache_limit")
+        _require(not self.train.compile_model_loss or self.model.compile, "compile_model_loss requires model.compile")
+        _require(self.train.trace_weight_policy == "fixed" or self.train.walk_loss_mode != "balanced",
+                 "actual_length does not support balanced WALK weighting")
         _require(self.protocol.cot_margin >= 0 and self.protocol.trajectory_variants >= 0, 'CoT cache/margin')
         if self.protocol.cot_margin:
             _require(max_prompt_tokens(self.data) + 3 + bool(self.train.world_roots)
@@ -343,6 +392,9 @@ class AppConfig:
         _require(len(self.train.betas) == 2, "betas")
         _require(self.train.effective_query_batch_size >= 1, "batch")
         _require(self.train.max_steps >= 1, "max_steps")
+        _require(self.train.lr_decay_steps == 0 or
+                 self.train.warmup_steps < self.train.lr_decay_steps <= self.train.max_steps,
+                 "lr_decay_steps must follow warmup and be at most max_steps")
         _require(self.train.fixed_query_pool in {"balanced", "full"}, "fixed_query_pool")
         _require(self.train.query_hops in {"all", "one_hop", "curriculum"}, "query_hops")
         _require(self.train.walk_loss_mode in {"fixed", "balanced", "none"}, "walk_loss_mode")
@@ -454,6 +506,10 @@ def _worst_sequence_len(cfg: AppConfig) -> int:
         body = filler_length(cfg)
     elif cfg.protocol.name == "path":
         body = max(s.layers for s in cfg.data.shapes.values()) if cfg.data.graph_family == "layered" else cfg.data.n_nodes
+    elif cfg.protocol.name == "dfs_nodes_backtrack":
+        body = 2 * cfg.data.n_nodes - 1  # root plus one descent and return per tree edge
+    elif cfg.protocol.name == "bfs_nodes_expand":
+        body = 4 * cfg.data.n_nodes - 1
     elif cfg.protocol.name in {"dfs_nodes", "bfs_nodes"}:
         body = cfg.data.n_nodes
     elif cfg.protocol.name == "bfs_state":

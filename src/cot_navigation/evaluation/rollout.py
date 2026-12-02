@@ -109,7 +109,7 @@ def generate(model: TransformerLM, prompts: list[list[int]], protocol: str,
     """
     if not prompts:
         return []
-    if protocol not in {"direct", "path", "dfs_state", "bfs_state", "dfs_nodes", "bfs_nodes", "filler"}:
+    if protocol not in {"direct", "path", "dfs_state", "bfs_state", "dfs_nodes", "dfs_nodes_backtrack", "bfs_nodes", "bfs_nodes_expand", "filler"}:
         raise ValueError(protocol)
     if protocol == "filler" and filler_tokens < 1:
         raise ValueError("filler_tokens must be positive")
@@ -167,7 +167,7 @@ def generate(model: TransformerLM, prompts: list[list[int]], protocol: str,
             elif (cot_margin and protocol not in {'direct', 'filler'}
                   and len(inputs[i]) + counts[i] >= model.max_seq_len - cot_margin - 3
                   and pred not in (tok.yes, tok.no)):
-                if protocol in {'dfs_state', 'bfs_state'}:
+                if protocol in {'dfs_state', 'bfs_state', 'bfs_nodes_expand'}:
                     keep = last_record[i]
                     generated[i] = generated[i][:keep]
                     traces[i] = traces[i][:keep]

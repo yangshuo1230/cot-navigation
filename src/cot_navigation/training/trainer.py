@@ -132,12 +132,14 @@ def _arch_snapshot(cfg: AppConfig, tok: Tokenizer, manifest_hash: str) -> dict:
         "swa_records": cfg.model.swa_records,
         "swa_backend": cfg.model.swa_backend,
         "trace_loss_lambda": cfg.train.trace_loss_lambda,
+        **({"truncation_policy": cfg.protocol.truncation_policy} if cfg.protocol.truncation_policy != 'legacy' else {}),
         "dropout": cfg.model.dropout,
         "activation": cfg.model.activation,
         "position_encoding": cfg.model.position_encoding,
         "tie_embeddings": cfg.model.tie_embeddings,
         "exposure_seed": cfg.train.exposure_seed,
         "warmup_steps": cfg.train.warmup_steps,
+        **({"lr_decay_steps": cfg.train.lr_decay_steps} if cfg.train.lr_decay_steps else {}),
         "grad_clip": cfg.train.grad_clip,
         "fixed_query_pool": cfg.train.fixed_query_pool,
         "balance_query_labels": cfg.train.balance_query_labels,
@@ -170,9 +172,27 @@ def _arch_snapshot(cfg: AppConfig, tok: Tokenizer, manifest_hash: str) -> dict:
         "mistake_samples": cfg.evaluation.mistake_samples,
         "mistake_source": cfg.protocol.mistake_source,
         "natural_complex_share": cfg.protocol.natural_complex_share,
+        "paired_clean_max_seq_len": cfg.protocol.paired_clean_max_seq_len,
+        "paired_matched_sampling": cfg.protocol.paired_matched_sampling,
+        "paired_pool_fraction": cfg.protocol.paired_pool_fraction,
+        "paired_error_style": cfg.protocol.paired_error_style,
         "selection_min_step": cfg.evaluation.selection_min_step,
         "extra_sets": list(cfg.evaluation.extra_sets),
     }
+
+
+def _is_curriculum_extension(saved: dict, current: dict) -> bool:
+    """Only append stages after the old horizon; never rewrite past exposure."""
+    old, new = saved.get('scale_stage_ends', []), current.get('scale_stage_ends', [])
+    width = len(saved.get('scale_roots', []))
+    return bool(width and old and len(new) > len(old)
+                and new[:len(old)] == old and old[-1] == saved['max_steps']
+                and new[-1] == current['max_steps']
+                and all(a < b for a, b in zip(new, new[1:]))
+                and saved.get('scale_roots') == current.get('scale_roots')
+                and len(saved.get('scale_stage_weights', [])) == width * len(old)
+                and len(current.get('scale_stage_weights', [])) == width * len(new)
+                and current['scale_stage_weights'][:width*len(old)] == saved['scale_stage_weights'])
 
 
 def _check_resume(saved: dict, current: dict) -> list[str]:
@@ -180,6 +200,10 @@ def _check_resume(saved: dict, current: dict) -> list[str]:
     # scientific fields below still have to match; no filesystem fallback.
     from cot_navigation.runtime.workspace import relocate
     saved, current = relocate(saved), relocate(current)
+    if saved.get("trace_weight_policy_name", "fixed") != current.get("trace_weight_policy_name", "fixed"):
+        raise TrainError("resume mismatch on trace_weight_policy_name")
+    if saved.get("lr_decay_steps", 0) != current.get("lr_decay_steps", 0):
+        raise TrainError("resume mismatch on lr_decay_steps")
     for key, default in {"architecture": "standard", "attention_order": "parallel",
                          "graph_attention": "causal", "graph_max_tokens": 1024}.items():
         saved.setdefault(key, default)
@@ -187,7 +211,9 @@ def _check_resume(saved: dict, current: dict) -> list[str]:
                          "mistake_mask_errors": True, "mistake_seed": 0,
                          "mistake_cache_root": "data/mistake_v1", "mistake_version": 1,
                          "mistake_samples": 0, "mistake_source": "synthetic",
-                         "natural_complex_share": 0.5}.items():
+                         "natural_complex_share": 0.5, "paired_clean_max_seq_len": 0,
+                         "paired_matched_sampling": False, "paired_pool_fraction": 0.6,
+                         "paired_error_style": 'explicit'}.items():
         saved.setdefault(key, default)
     # Old runs remain resumable only with their original sampling/eval defaults.
     for key, default in {"fixed_query_pool": "balanced", "balance_query_labels": False,
@@ -205,6 +231,7 @@ def _check_resume(saved: dict, current: dict) -> list[str]:
     if saved.get("checkpoint_version") != current["checkpoint_version"]:
         raise TrainError("legacy checkpoint is incompatible with this data/path sampling version; start a new run")
     allowed = []
+    extended = _is_curriculum_extension(saved, current)
     for key, value in saved.items():
         if key == "max_steps":
             if current["max_steps"] < value:
@@ -213,6 +240,9 @@ def _check_resume(saved: dict, current: dict) -> list[str]:
                 allowed.append(f"max_steps {value} -> {current['max_steps']}")
             continue
         if current[key] != value:
+            if extended and key in {'scale_stage_ends', 'scale_stage_weights'}:
+                allowed.append(f'{key}: append stages beyond the original training horizon')
+                continue
             if key in {'trace_diagnostics', 'extra_sets'}:
                 allowed.append(f"evaluation {key} updated")
                 continue
@@ -262,7 +292,8 @@ def _generation_chunks(rows, batch_size: int, max_prefill_tokens: int = 0,
 
 class Trainer:
     def __init__(self, cfg: AppConfig, resume: str | None = None, init_from: str | None = None,
-                 *, init_state: dict | None = None, evaluation_checkpoint: str | None = None):
+                 *, init_state: dict | None = None, evaluation_checkpoint: str | None = None,
+                 load_correction_catalog: bool = True):
         cfg.validate()
         if sum(x is not None for x in (resume, init_from, init_state, evaluation_checkpoint)) > 1:
             raise TrainError("resume, stage initialization and evaluation checkpoint are distinct operations")
@@ -273,6 +304,7 @@ class Trainer:
                 and all(x is None for x in (resume, init_from, init_state, evaluation_checkpoint))):
             raise TrainError("stage B requires a shared stage-A checkpoint via init_from/init_state, or resume")
         self.cfg = cfg
+        self.load_correction_catalog = load_correction_catalog
         self.persist = cfg.train.persist_outputs
         self.out = Path(cfg.output_dir)
         if self.persist:
@@ -304,8 +336,12 @@ class Trainer:
         random.seed(cfg.train.model_seed)
         self.raw = build_model(cfg.model, len(self.tok), pad_id=self.tok.pad).to(self.device)
         self.opt, self.opt_info = _optimizer(self.raw, cfg, self.device)
-        self.schedule = WarmupCosine(self.opt, cfg.train.warmup_steps, cfg.train.max_steps, cfg.train.lr, cfg.train.min_lr)
+        self.schedule = WarmupCosine(self.opt, cfg.train.warmup_steps,
+                                    cfg.train.lr_decay_steps or cfg.train.max_steps,
+                                    cfg.train.lr, cfg.train.min_lr)
         self.snapshot = _arch_snapshot(cfg, self.tok, self.manifest_hash)
+        if cfg.train.trace_weight_policy != "fixed":
+            self.snapshot["trace_weight_policy_name"] = cfg.train.trace_weight_policy
         self.parent_run_id = None
         self.run_id = uuid.uuid4().hex
         self.completed = 0
@@ -336,8 +372,22 @@ class Trainer:
         # Fuse vocabulary NLL and the unchanged per-example masked reductions.
         # CPU and ephemeral smoke checks retain the eager reference path.
         self.loss_fn = combine_losses
+        if cfg.train.trace_weight_policy == "actual_length":
+            from cot_navigation.training.length_loss import combine_length_losses
+            self.loss_fn = combine_length_losses
+        objective = self.loss_fn
         if cfg.train.compile_loss and self.device.type == "cuda" and not cfg.runtime.smoke:
-            self.loss_fn = torch.compile(combine_losses, dynamic=True, fullgraph=True)
+            self.loss_fn = torch.compile(objective, dynamic=True, fullgraph=True)
+        self.model_loss_fn = None
+        if cfg.train.compile_model_loss:
+            def forward_loss(tokens, answer_mask, trace_mask, walk_mask,
+                             n_task, n_walk, walk_weight, trace_lambda):
+                with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16,
+                                    enabled=cfg.train.precision == "bf16"):
+                    logits = self.raw(tokens)
+                return objective(logits, tokens, answer_mask, trace_mask, walk_mask,
+                                 n_task, n_walk, walk_weight, trace_lambda)
+            self.model_loss_fn = torch.compile(forward_loss, dynamic=True, fullgraph=True)
         env = probe_environment(probe_kernels=cfg.runtime.probe_kernels and self.device.type == "cuda")
         env["optimizer"] = self.opt_info
         env["parameters"] = self.raw.report()
@@ -489,6 +539,8 @@ class Trainer:
         # walk, positive-path, or edge-presentation exposure in another branch.
         self.augmentation_rngs = {name: np.random.default_rng(seed + offset) for name, offset in
                                  (("edges", 701), ("search", 709), ("negative", 719))}
+        if self.cfg.protocol.trajectory_variants:
+            self.augmentation_rngs['trajectory'] = np.random.default_rng(seed + 727)
         # Path choices must not change query/walk exposure across protocols.
         self.path_rng = (np.random.default_rng(seed + 29)
                          if stage == "B" and self.cfg.protocol.name == "path" else None)
@@ -532,10 +584,16 @@ class Trainer:
         source = self.store if self.store is not None else self.world
         if self.cfg.train.stage != "A":
             try:
-                self.prepared_tasks = PreparedRows(source, self.cfg.protocol.name, self.tok, filler_length(self.cfg))
+                if self.cfg.train.flat_prepared_cache and self.cfg.protocol.trajectory_variants:
+                    from cot_navigation.data.flat_cache import load_flat_cache
+                    self.prepared_tasks = load_flat_cache(source, self.cfg, self.tok)
+                else:
+                    self.prepared_tasks = PreparedRows(source, self.cfg.protocol.name, self.tok, filler_length(self.cfg))
             except FileNotFoundError:
+                if self.cfg.train.flat_prepared_cache:
+                    raise
                 pass
-            for index in self.train_ids:
+            for index in (() if self.cfg.train.flat_prepared_cache else self.train_ids):
                 variants = (max(1, self.world.path_count(int(index)))
                             if self.world is not None and self.cfg.protocol.name == "path" else 1)
                 for path_index in range(variants):
@@ -555,7 +613,11 @@ class Trainer:
             try:
                 if cfg.protocol.trajectory_variants:
                     from cot_navigation.data.scale_prepared import ScalePreparedRows
-                    member.prepared_tasks = ScalePreparedRows(source, cfg, self.tok)
+                    if cfg.train.flat_prepared_cache:
+                        from cot_navigation.data.flat_cache import load_flat_cache
+                        member.prepared_tasks = load_flat_cache(source, cfg, self.tok)
+                    else:
+                        member.prepared_tasks = ScalePreparedRows(source, cfg, self.tok)
                 else:
                     member.prepared_tasks = PreparedRows(source, cfg.protocol.name, self.tok, filler_length(cfg))
             except FileNotFoundError:
@@ -563,7 +625,7 @@ class Trainer:
                     raise
                 member.prepared_tasks = None
             self._activate(member)
-            for index in member.train_ids:
+            for index in (() if cfg.train.flat_prepared_cache else member.train_ids):
                 if cfg.protocol.trajectory_variants:
                     variants = member.prepared_tasks.variants(int(index))
                 else:
@@ -571,8 +633,11 @@ class Trainer:
                                 if member.world is not None and cfg.protocol.name == "path" else 1)
                 for path_index in range(variants):
                     self._render_task(int(index), path_index=path_index)
-        if cfg.protocol.enable_mistake:
-            if cfg.protocol.mistake_source == 'natural':
+        if cfg.protocol.enable_mistake and self.load_correction_catalog:
+            if cfg.protocol.mistake_source == 'natural_paired':
+                from cot_navigation.data.paired_natural import PairedNaturalPool
+                member.correction_catalog = PairedNaturalPool(source, member.prepared_tasks, cfg, self.tok)
+            elif cfg.protocol.mistake_source == 'natural':
                 from cot_navigation.data.natural_mistakes import NaturalCorrectionPool
                 member.correction_catalog = NaturalCorrectionPool(source, cfg, self.tok)
             else:
@@ -673,8 +738,11 @@ class Trainer:
         if self.persist:
             (self.out / "resume_notes.json").write_text(json.dumps({"allowed_changes": notes, "from": str(path)}, indent=2) + "\n")
 
-    def fit(self) -> dict:
+    def fit(self, *, stop_at: int | None = None) -> dict:
         cfg = self.cfg
+        end = cfg.train.max_steps if stop_at is None else stop_at
+        if not self.completed <= end <= cfg.train.max_steps:
+            raise TrainError("segment boundary must lie within the remaining training horizon")
         self.raw.train()
         last_metrics = {}
         # A periodic checkpoint is committed before validation. If restart
@@ -693,23 +761,32 @@ class Trainer:
                     recorded_step = json.loads(path.read_text()).get("step")
                 except (OSError, ValueError):
                     recorded_step = None
+                if (kind == 'free' and getattr(cfg.train, 'evaluate_previous_stage', False)
+                        and self.completed in cfg.train.scale_stage_ends):
+                    for member in self.scale_members:
+                        panel = self.out / 'eval' / f'panel_{self.completed:08d}_{Path(member.root).name}.json'
+                        try:
+                            if json.loads(panel.read_text()).get('step') != self.completed:
+                                recorded_step = None
+                        except (OSError, ValueError):
+                            recorded_step = None
                 if recorded_step != self.completed:
                     self._evaluate(kind=kind)
                     refreshed = True
             if refreshed:
                 self._save()
-        while self.completed < cfg.train.max_steps:
-            collect = (self.completed + 1) % cfg.train.log_interval == 0 or self.completed + 1 == cfg.train.max_steps
+        while self.completed < end:
+            collect = (self.completed + 1) % cfg.train.log_interval == 0 or self.completed + 1 == end
             metrics = self._update(collect_metrics=collect)
             self.completed += 1
             self._touch_rng()
             metrics["step"] = self.completed
-            if self.completed % cfg.train.log_interval == 0 or self.completed == cfg.train.max_steps:
+            if self.completed % cfg.train.log_interval == 0 or self.completed == end:
                 self.tracker.log(self.completed, metrics)
             last_metrics = metrics
             # Commit training state before fallible/long-running validation.
             # Refresh it below after validation to retain the updated best score.
-            save_due = bool(cfg.train.save_interval and self.completed % cfg.train.save_interval == 0)
+            save_due = bool(cfg.train.save_interval and self.completed % cfg.train.save_interval == 0) or self.completed in getattr(cfg.train, 'save_steps', ())
             if save_due:
                 self._save()
             if cfg.train.eval_interval and self.completed % cfg.train.eval_interval == 0:
@@ -723,7 +800,7 @@ class Trainer:
                                  and cfg.train.free_gen_samples > 0 and cfg.train.stage != "A")):
                 self._save()
         self._save()
-        if self.persist and cfg.train.stage != "A" and cfg.evaluation.final_checkpoints:
+        if end == cfg.train.max_steps and self.persist and cfg.train.stage != "A" and cfg.evaluation.final_checkpoints:
             self._evaluate_final_checkpoints()
         self.tracker.finish()
         return last_metrics
@@ -736,18 +813,24 @@ class Trainer:
         torch.rand((), device="cpu")
 
     def _training_task(self, index: int):
-        """Sample a route within a sampled training query, never across queries."""
+        """Render a sampled query; matched sampling shares pool substitutions across arms."""
         path_index = 0
         if self.cfg.protocol.trajectory_variants:
             path_index = int(self.augmentation_rngs['trajectory'].integers(self.prepared_tasks.variants(index)))
             row = self._render_task(index, path_index=path_index)
-            if self.cfg.protocol.enable_mistake:
+            if self.cfg.protocol.paired_matched_sampling:
+                from cot_navigation.data.paired_natural import matched_training_row
+                row = matched_training_row(self,index,path_index,row)
+                self._check_length(row)
+            elif self.cfg.protocol.enable_mistake:
                 rng = self.augmentation_rngs['mistake']
                 # Always draw both values: masks and rates preserve paired
                 # query, trajectory, edge and error-field exposure streams.
                 inject, field = float(rng.random()), int(rng.integers(2))
                 if inject < self.cfg.protocol.mistake_rate:
-                    if self.cfg.protocol.mistake_source == 'natural':
+                    if self.cfg.protocol.mistake_source == 'natural_paired':
+                        row = self.correction_catalog.apply(row, index, path_index)
+                    elif self.cfg.protocol.mistake_source == 'natural':
                         # Direct observed episodes, preserving active scale and
                         # label. No transfer of invented edit rules to a new graph.
                         row = self.correction_catalog.sample(row.label, rng,
@@ -781,6 +864,8 @@ class Trainer:
 
     def _fit_context(self, rendered):
         rendered = truncate_example(rendered, self.tok, self.cfg.model.max_seq_len, self.cfg.protocol.cot_margin)
+        from cot_navigation.data.scale_prepared import apply_budget_policy
+        rendered = apply_budget_policy(rendered, self.tok, self.cfg.protocol.truncation_policy)
         self._check_length(rendered)
         return rendered
 
@@ -830,6 +915,8 @@ class Trainer:
                                  negative_rng=np.random.default_rng(self.cfg.evaluation.seed + index))
         rendered = self._fit_context(self._world_prefix(rendered))
         self.render_cache[key] = rendered
+        if self.cfg.train.render_cache_limit and len(self.render_cache) > self.cfg.train.render_cache_limit:
+            self.render_cache.pop(next(iter(self.render_cache)))
         return rendered
 
     def _check_length(self, rendered) -> None:
@@ -918,19 +1005,24 @@ class Trainer:
             if self.device.type == "cuda" and cfg.train.pin_memory:
                 batch = {k: v.pin_memory() for k, v in batch.items()}
             batch = {k: v.to(self.device, non_blocking=self.device.type == "cuda") for k, v in batch.items()}
-            with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=cfg.train.precision == "bf16"):
-                logits = self.model(batch["tokens"])
-            parts = self.loss_fn(
-                logits,
-                batch["tokens"],
-                batch["answer_mask"],
-                batch["trace_mask"],
-                batch["walk_mask"],
-                n_task=n_task,
-                n_walk=n_walk,
-                walk_weight=walk_weight,
-                trace_lambda=cfg.train.trace_loss_lambda,
-            )
+            if self.model_loss_fn is not None:
+                parts = self.model_loss_fn(
+                    batch["tokens"], batch["answer_mask"], batch["trace_mask"], batch["walk_mask"],
+                    n_task, n_walk, walk_weight, cfg.train.trace_loss_lambda)
+            else:
+                with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=cfg.train.precision == "bf16"):
+                    logits = self.model(batch["tokens"])
+                parts = self.loss_fn(
+                    logits,
+                    batch["tokens"],
+                    batch["answer_mask"],
+                    batch["trace_mask"],
+                    batch["walk_mask"],
+                    n_task=n_task,
+                    n_walk=n_walk,
+                    walk_weight=walk_weight,
+                    trace_lambda=cfg.train.trace_loss_lambda,
+                )
             parts["total_loss"].backward()
             if balancing:
                 task_value += (2.0 / (1.0 + cfg.train.trace_loss_lambda)) * (parts["answer"].detach().sum() + cfg.train.trace_loss_lambda * parts["trace"].detach().sum()) / max(n_task, 1)
@@ -938,6 +1030,9 @@ class Trainer:
             if collect_metrics:
                 saved = {k: parts[k].detach() for k in ("answer", "trace", "walk", "has_answer", "has_trace", "has_walk")}
                 saved["backward_total"] = parts["total_loss"].detach()
+                if cfg.train.trace_weight_policy == "actual_length":
+                    for key in ("weighted_answer", "weighted_trace", "trace_weights", "trace_lengths"):
+                        saved[key] = parts[key].detach()
                 parts_list.append(saved)
         grad_norm = torch.nn.utils.clip_grad_norm_(self.raw.parameters(), cfg.train.grad_clip, error_if_nonfinite=True)
         self.opt.step()
@@ -973,6 +1068,16 @@ class Trainer:
             if isinstance(self.query_sampler, HopCurriculumSampler):
                 # .step already points at the next batch; report the stage used.
                 metrics["curriculum_stage"] = int(np.searchsorted(self.query_sampler.ends, self.query_sampler.step-1, side="right"))+1
+        if cfg.train.trace_weight_policy == "actual_length" and parts_list:
+            values = torch.stack([torch.stack([
+                p["weighted_answer"].sum(), p["weighted_trace"].sum(),
+                torch.where(p["has_answer"], p["trace_weights"], 0.).sum(),
+                torch.where(p["has_answer"], p["trace_lengths"], 0.).sum()
+            ]) for p in parts_list]).sum(0).cpu().tolist()
+            a, t, w, length = [v / max(n_task, 1) for v in values]
+            metrics.update(weighted_answer_loss=a, weighted_trace_loss=t, task_loss=a+t,
+                           **{"trace_weight/mean": w, "trace_length/mean": length})
+            metrics.pop("trace_loss_lambda", None)
         if n_walk and n_task:
             metrics["walk_weight"] = float(walk_weight)
             metrics["weighted_walk_loss"] = float(walk_weight) * metrics["walk_loss"]
@@ -994,8 +1099,17 @@ class Trainer:
         )
         if cfg.protocol.enable_mistake and n_task:
             metrics['mistake_batch_fraction'] = sum(bool(row.meta.get('mistake')) for row in task_rows)/n_task
+            if cfg.protocol.paired_matched_sampling:
+                metrics['matched_pool_batch_fraction'] = sum(bool(row.meta.get('matched_pool')) for row in task_rows)/n_task
         if n_task:
             metrics["queries_seen"] = self.queries_seen
+            metrics["prefix_only_queries"] = sum(not row.meta.get('answer_supervised',True) for row in task_rows)
+            metrics["answer_supervised_queries"] = sum(row.meta.get('answer_supervised',True) for row in task_rows)
+            metrics["input_tokens"] = sum(row.prompt_len for row in task_rows)
+            metrics["trace_supervised_tokens"] = sum(len(row.trace_indices) for row in task_rows)
+            metrics["answer_supervised_tokens"] = metrics["answer_supervised_queries"]
+            if cfg.train.scale_stage_ends:
+                metrics["main_stage_iter"] = max(0,self.completed+1-cfg.train.scale_stage_ends[-2]) if len(cfg.train.scale_stage_ends)>1 else self.completed+1
         if n_walk:
             metrics["walks_seen"] = self.walks_seen
         metrics["tokens_seen"] = self.tokens_seen
@@ -1013,7 +1127,13 @@ class Trainer:
             return
         evaluation_t0 = time.perf_counter()
         if self.scale_members:
-            self._activate(self.scale_members[int(np.argmax(self._scale_weights()))])
+            weights = self._scale_weights()
+            if self.cfg.train.evaluate_previous_stage and self.cfg.train.scale_stage_ends:
+                stage = int(np.searchsorted(self.cfg.train.scale_stage_ends,
+                                            max(0, self.completed - 1), side="right"))
+                width = len(self.scale_members)
+                weights = self.cfg.train.scale_stage_weights[stage*width:(stage+1)*width]
+            self._activate(self.scale_members[int(np.argmax(weights))])
         self.raw.eval()
         self.model.eval()
         limit = self.cfg.train.eval_samples if kind == "teacher_forced" else self.cfg.train.free_gen_samples
@@ -1041,6 +1161,21 @@ class Trainer:
             self.best_score = float(score)
             if self.persist:
                 save_best(self.out / "checkpoints", self._payload())
+        if (kind == "free" and self.cfg.train.evaluate_previous_stage
+                and self.completed in self.cfg.train.scale_stage_ends):
+            # A fixed panel at each boundary makes curriculum checkpoints comparable.
+            active = self._active_member
+            try:
+                for member in self.scale_members:
+                    self._activate(member)
+                    name = f"panel_{self.completed:08d}_{Path(member.root).name}"
+                    rows = (self._render_task(i) for i in self._selected_ids("val", self.cfg.train.free_gen_samples))
+                    report = self._free(rows, record_name=name)
+                    report.update(step=self.completed, data_root=member.root, split="val")
+                    if self.persist:
+                        (self.out / "eval" / f"{name}.json").write_text(json.dumps(report, indent=2))
+            finally:
+                self._activate(next(m for m in self.scale_members if m.root == active))
         self.raw.train()
         self.model.train()
 
@@ -1122,7 +1257,17 @@ class Trainer:
             if self.cfg.protocol.trajectory_variants:
                 from cot_navigation.data.scale_prepared import ScalePreparedRows
                 source = self.store if self.store is not None else self.world
-                self.prepared_tasks = ScalePreparedRows(source, self.cfg, self.tok)
+                try:
+                    if self.cfg.train.flat_prepared_cache:
+                        from cot_navigation.data.flat_cache import load_flat_cache
+                        self.prepared_tasks = load_flat_cache(source, self.cfg, self.tok)
+                    else:
+                        self.prepared_tasks = ScalePreparedRows(source, self.cfg, self.tok)
+                except FileNotFoundError:
+                    # Free context evaluation only consumes the graph/query
+                    # prompt, which is independent of the reference variant.
+                    if self.store is None or self.cfg.evaluation.trace_diagnostics:
+                        raise
             self.evaluate_split("test", checkpoint_tag=f"{tag}-{name}", checkpoint_step=step)
         finally:
             (self.store, self.world, self.prepared_tasks, self.prepared_walks,
@@ -1207,6 +1352,9 @@ class Trainer:
 
     def _teacher_forced(self, rows) -> dict:
         accumulator = MetricAccumulator()
+        nll_sums = {'trace':0.,'answer':0.}
+        nll_counts = {'trace':0,'answer':0}
+        prefix_only = 0
         # Keep no-grad inference specializations out of training's code cache.
         inference = (self._inference_model() if self.cfg.evaluation.compile_generation
                      and self.device.type == "cuda" else self.model)
@@ -1217,14 +1365,24 @@ class Trainer:
             with torch.no_grad(), torch.autocast(device_type=self.device.type, dtype=torch.bfloat16,
                                                enabled=self.cfg.train.precision == "bf16"):
                 logits = inference(batch["tokens"])
+            from cot_navigation.training.loss import token_nll
+            nll = token_nll(logits,batch['tokens'])
+            for name in ('trace','answer'):
+                mask=batch[name+'_mask'][:,1:]
+                nll_sums[name]+=float((nll*mask).sum().item())
+                nll_counts[name]+=int(mask.sum().item())
             index = batch["answer_index"]
             picked = logits[torch.arange(logits.shape[0], device=self.device), index - 1].argmax(dim=-1).tolist()
             for token, row in zip(picked, chunk):
-                accumulator.update({"correct": token == self.tok.label_id(row.label),
-                                    "format_fail": token not in (self.tok.yes, self.tok.no),
+                supervised=row.meta.get('answer_supervised',True)
+                prefix_only+=int(not supervised)
+                accumulator.update({"correct": supervised and token == self.tok.label_id(row.label),
+                                    "format_fail": not supervised or token not in (self.tok.yes, self.tok.no),
                                     "label": row.label, "shape": row.meta.get("shape"),
                                     "distance": row.meta.get("distance"), "filler_tokens": row.filler_tokens})
-        return {**accumulator.result(), "source": "teacher_forced"}
+        return {**accumulator.result(), "source": "teacher_forced",
+                "prefix_only_rows_answer_not_evaluated":prefix_only,
+                "token_nll":{name:dict(sum=nll_sums[name],tokens=nll_counts[name],mean=nll_sums[name]/nll_counts[name] if nll_counts[name] else None) for name in nll_sums}}
 
     def _free_batch_size(self) -> int:
         cfg = self.cfg
@@ -1237,6 +1395,8 @@ class Trainer:
 
     def _free(self, rows, *, record_name: str | None = None) -> dict:
         accumulator = MetricAccumulator()
+        semantic = {"n": 0, "n_positive": 0, "valid": 0, "positive_valid": 0, "joint": 0}
+        semantic_errors = {}
         marker_queries = marker_events = marker_correct = query_count = 0
         generation_seconds = diagnostic_seconds = 0.
         generation_batches = 0
@@ -1272,7 +1432,8 @@ class Trainer:
                         "format_fail": gen["format_fail"], "label": row.label, "shape": row.meta.get("shape"),
                         "distance": row.meta.get("distance"), "filler_tokens": row.filler_tokens, "generation_limit_reached": gen["generation_limit_reached"]}
                 item.update(cot_interrupted=gen.get('cot_interrupted', False),
-                            forced_stop=gen.get('forced_stop', False))
+                            forced_stop=gen.get('forced_stop', False),
+                            answer_constrained=gen.get('answer_constrained',False))
                 if self.cfg.evaluation.trace_diagnostics and self.cfg.protocol.name in {"dfs_state", "bfs_state"}:
                     reference = row.tokens[row.prompt_len:row.answer_index]
                     item["correct_prefix_tokens"] = prefix_length(gen["trace_tokens"], reference)
@@ -1292,6 +1453,37 @@ class Trainer:
                                 malformed_completed_records=malformed,
                                 completed_records_match=comparison["matched_records"],
                                 field_correct=comparison["field_correct"])
+                if self.cfg.train.semantic_evaluation:
+                    from cot_navigation.protocols.trace_audit import validate_trace
+                    prompt = row.tokens[:row.prompt_len]
+                    q = prompt.index(self.tok.id("<QUERY>"))
+                    adj = {self.tok.node_id(i): [] for i in range(self.tok.n_node_tokens)}
+                    for at in range(0, q, 3):
+                        adj[prompt[at+1]].append(prompt[at+2])
+                    if self.cfg.protocol.enable_mistake:
+                        from cot_navigation.protocols.correction_replay import replay
+                        check = replay(gen["trace_tokens"], gen["pred"], adj, prompt[q+1], prompt[q+2],
+                                       self.tok, label=row.label, prompt_len=len(prompt),
+                                       interrupted=gen.get("cot_interrupted", False),
+                                       fifo=self.cfg.protocol.name == "bfs_state")
+                        valid = check["trace_valid"]
+                        error = check["first"]["kind"] if check["first"] else "incomplete"
+                    else:
+                        from cot_navigation.protocols.clean_audit import audit_clean_trace
+                        check = audit_clean_trace(gen["trace_tokens"], row.label, self.cfg.protocol.name,
+                                               adj, prompt[q+1], prompt[q+2], self.tok,
+                                               gen.get('generation_limit_reached',False) or gen.get('cot_interrupted',False))
+                        valid = check['valid']
+                        error = check['first']['kind'] if check['first'] else None
+                        item.update(semantic_valid=valid,first_error=check['first'],
+                                    budget_terminated=check['budget_terminated'])
+                    semantic["n"] += 1
+                    semantic["n_positive"] += row.label == 1
+                    semantic["valid"] += int(valid)
+                    semantic["positive_valid"] += int(valid and row.label == 1)
+                    semantic["joint"] += int(valid and item["correct"])
+                    if not valid:
+                        semantic_errors[error] = semantic_errors.get(error, 0) + 1
                 accumulator.update(item)
                 if predictions is not None:
                     # Full-test rows permit paired comparisons across methods;
@@ -1299,7 +1491,13 @@ class Trainer:
                     record = {"query_id": int(row.meta["index"]), "pred": gen["pred"],
                               **{k: v for k, v in item.items() if k in (
                                   "correct", "format_fail", "label", "shape", "distance",
-                                  "cot_interrupted", "forced_stop")}}
+                                  "cot_interrupted", "forced_stop", "answer_constrained")}}
+                    record.update({k:item[k] for k in ('semantic_valid','first_error','budget_terminated') if k in item})
+                    record.update({k:row.meta[k] for k in ('graph_id','query_uid','shortest_hops','reference_full_tokens','reference_full_body_tokens','reference_budget_exceeded') if k in row.meta})
+                    record.update(checkpoint_step=self.completed,protocol=self.cfg.protocol.name,
+                                  reference_truncated=bool(row.meta.get('truncated',False)),
+                                  dataset_fingerprint=self.store.fingerprint if self.store is not None else self.world.fingerprint,
+                                  context_limit=self.cfg.model.max_seq_len)
                     if self.cfg.evaluation.save_trace_tokens:
                         record.update(prompt_tokens=row.tokens[:row.prompt_len],
                                       trace_tokens=gen["trace_tokens"],
@@ -1318,6 +1516,15 @@ class Trainer:
                       generation_batches=generation_batches, generation_batch_limit=size,
                       compiled_generation=generation_model is not self.raw,
                       generation_compile_fallbacks=len(getattr(generation_model, "compile_fallbacks", ())))
+        if self.cfg.train.semantic_evaluation:
+            report["semantic"] = dict(
+                n=semantic["n"], n_positive=semantic["n_positive"],
+                valid_rate=semantic["valid"]/max(1, semantic["n"]),
+                positive_valid_rate=semantic["positive_valid"]/semantic["n_positive"] if semantic['n_positive'] else None,
+                n_negative=semantic['n']-semantic['n_positive'],
+                valid_positive=semantic['positive_valid'],valid_negative=semantic['valid']-semantic['positive_valid'],
+                negative_valid_rate=(semantic['valid']-semantic['positive_valid'])/(semantic['n']-semantic['n_positive']) if semantic['n']>semantic['n_positive'] else None,
+                joint_rate=semantic["joint"]/max(1, semantic["n"]), errors=semantic_errors)
         report["source"] = "free_generation"
         report["filler_prefill"] = self.cfg.protocol.name == "filler"
         if self.cfg.protocol.enable_mistake:
@@ -1351,6 +1558,13 @@ class Trainer:
     def _save(self) -> None:
         if self.persist:
             save_training_checkpoint(self.out / "checkpoints", self._payload(), self.cfg.train.keep_last)
+            if (self.cfg.train.evaluate_previous_stage and self.completed in self.cfg.train.scale_stage_ends) or self.completed in self.cfg.train.save_steps:
+                import shutil
+                prefix = 'milestone' if self.completed in self.cfg.train.save_steps else 'stage'
+                target = self.out / "checkpoints" / f"{prefix}_{self.completed:08d}.pt"
+                temporary = target.with_suffix(".writing")
+                shutil.copyfile(self.out / "checkpoints/latest.pt", temporary)
+                temporary.replace(target)
 
 
 def _reduce_logged(parts_list: list[dict], n_task: int, n_walk: int) -> dict:
@@ -1372,9 +1586,9 @@ def _reduce_logged(parts_list: list[dict], n_task: int, n_walk: int) -> dict:
     out = {}
     total = 0.0
     have = False
-    if answer is not None and n_task > 0:
-        out["answer_loss"] = answer
-        total += answer
+    if n_task > 0 and (answer is not None or trace is not None):
+        out["answer_loss"] = answer if answer is not None else 0.
+        total += answer if answer is not None else 0.
         have = True
         if trace is not None:
             out["trace_loss"] = trace

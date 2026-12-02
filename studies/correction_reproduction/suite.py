@@ -28,9 +28,11 @@ SOURCE = 'outputs/natural_correction_v1/launches/natural_correction_s0/context/d
 @dataclass
 class Job(engine.Job):
     arm: str = ''
+    resume_from: Path | None = None
 
     def command(self, checkpoint=None, parent=None):
         assert parent is None
+        checkpoint = checkpoint or self.resume_from
         argv = [sys.executable, str(HERE / 'worker.py'), '--config', str(self.config),
                 '--arm', self.arm, '--execute-training']
         if checkpoint is not None: argv += ['--resume', str(checkpoint)]

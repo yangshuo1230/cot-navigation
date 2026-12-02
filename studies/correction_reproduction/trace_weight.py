@@ -14,11 +14,13 @@ def build_policy(cfg=None):
 def weights_from_masks(answer_mask, trace_mask, tokens_per_weight=128):
     """Count CoT targets before the answer, excluding trailing EOS and padding.
 
-    The existing trace loss mask is left intact. In this full-loss suite it
-    includes every CoT token, including artificial errors and repairs.
+    Fill internal supervision holes for LENGTH only: masked wrong candidate
+    tokens still consume CoT positions. The loss itself keeps the original mask.
+    State traces always have an unmasked field prefix before any error span.
     """
     before_answer = answer_mask[:, 1:].cumsum(dim=-1) == 0
-    lengths = (trace_mask[:, 1:] * before_answer).sum(dim=-1).float()
+    started = trace_mask[:, 1:].cumsum(dim=-1) > 0
+    lengths = (started & before_answer).sum(dim=-1).float()
     weights = (lengths / tokens_per_weight).clamp(min=1., max=16.)
     return lengths, weights
 

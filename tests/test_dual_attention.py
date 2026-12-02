@@ -100,7 +100,8 @@ def test_rollout_retention_is_opt_in(tmp_path, monkeypatch):
     t.device = torch.device('cpu')
     t.cfg = SimpleNamespace(evaluation=EvaluationConfig(save_trace_tokens=True, trace_diagnostics=False, free_max_cache_mb=0),
         protocol=ProtocolConfig(name='dfs_state'), train=TrainConfig(precision='fp32'),
-        data=SimpleNamespace(n_nodes=16))
+        data=SimpleNamespace(n_nodes=16),model=SimpleNamespace(max_seq_len=128))
+    t.store = SimpleNamespace(fingerprint='retention-test-dataset')
     t.out, t.persist, t.completed, t.tok = tmp_path, True, 100, Tokenizer(16)
     row = SimpleNamespace(tokens=[3, 16, 17, 4, 16, 6, 1], prompt_len=4,
                           label=1, filler_tokens=0, meta={'index': 7})
@@ -112,3 +113,5 @@ def test_rollout_retention_is_opt_in(tmp_path, monkeypatch):
     saved = json.loads((tmp_path / 'eval/predictions_val_00000100.jsonl').read_text())
     assert saved['prompt_tokens'] == row.tokens[:4]
     assert saved['trace_tokens'] == [16]
+    assert saved['dataset_fingerprint'] == 'retention-test-dataset'
+    assert saved['context_limit'] == 128

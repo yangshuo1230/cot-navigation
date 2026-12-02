@@ -29,13 +29,19 @@ def stratified_ids(ids, shapes, distances, labels, limit: int, seed: int) -> lis
             if level < len(groups[group]):
                 schedule.append(groups[group][level])
     target = len(ids) if limit <= 0 else min(limit, len(ids))
+    # Equal class quotas must not depend on the number of distance buckets.
+    by_label = {label:[key for key in schedule if key[1]==label] for label in sorted({key[1] for key in schedule})}
+    cursor = {label:0 for label in by_label}
+    used = {key:0 for key in schedule}
     selected = []
-    depth = 0
     while len(selected) < target:
-        for key in schedule:
-            if depth < len(buckets[key]):
-                selected.append(buckets[key][depth])
-                if len(selected) == target:
-                    return selected
-        depth += 1
+        progressed = False
+        for label, keys in by_label.items():
+            for _ in keys:
+                key=keys[cursor[label] % len(keys)];cursor[label]+=1
+                if used[key] < len(buckets[key]):
+                    selected.append(buckets[key][used[key]]);used[key]+=1;progressed=True
+                    break
+            if len(selected)==target:return selected
+        if not progressed:break
     return selected

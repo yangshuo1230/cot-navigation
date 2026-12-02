@@ -14,7 +14,7 @@ def bucket(step):
 
 
 def replay(trace, pred, adj, src, dst, tok, *, prompt_len=0, interrupted=False,
-           fifo=False, label=None):
+           fifo=False, label=None, observe_record=None):
     """Audit token IDs, without requiring a canonical traversal or future trace.
 
     label defaults to independent graph reachability. ``stack_depth`` denotes
@@ -148,6 +148,9 @@ def replay(trace, pred, adj, src, dst, tok, *, prompt_len=0, interrupted=False,
             if first is None:first=e
             if not cancel and first_bad is None:first_bad=e
             if not cancel:effective=False
+        if observe_record is not None:
+            observe_record(records, cur, eligible, cand, cand_closed, action,
+                           complete, cancel, legal, priority, errors)
         if not complete:
             effective=False
             continue

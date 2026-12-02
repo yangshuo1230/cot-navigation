@@ -71,6 +71,12 @@ def render_task(tok: Tokenizer, protocol: str, label: int, prompt: list[int],
             body = [node_token[v] for v in path_nodes]
     elif protocol in {"dfs_state", "bfs_state"}:
         body = render_steps(steps, node_token, tok)
+    elif protocol == "bfs_nodes_expand":
+        from cot_navigation.protocols.bfs_expand import expansion_body
+        body = expansion_body(steps, node_token, tok)
+    elif protocol == "dfs_nodes_backtrack":
+        # Each pre-action cursor is the destination of the previous PUSH or POP.
+        body = [node_token[step.cur] for step in steps]
     elif protocol in {"dfs_nodes", "bfs_nodes"}:
         body = [node_token[v] for v in first_expansion_order(steps)]
     elif protocol == "filler":
@@ -82,7 +88,7 @@ def render_task(tok: Tokenizer, protocol: str, label: int, prompt: list[int],
     tokens = prompt + body + [tok.label_id(label), tok.id("<EOS>")]
     answer_index = len(prompt) + len(body)
     trace_indices = []
-    if protocol in {"path", "dfs_state", "bfs_state", "dfs_nodes", "bfs_nodes"}:
+    if protocol in {"path", "dfs_state", "bfs_state", "dfs_nodes", "dfs_nodes_backtrack", "bfs_nodes", "bfs_nodes_expand"}:
         trace_indices = list(range(len(prompt), answer_index)) + [answer_index + 1]
     return RenderedExample(
         tokens=tokens, prompt_len=len(prompt), answer_index=answer_index,

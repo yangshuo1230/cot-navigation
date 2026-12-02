@@ -8,8 +8,21 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 from pathlib import Path
+
+# Large flat caches otherwise request transparent huge pages during NumPy
+# allocation. On fragmented shared hosts this can spend minutes compacting
+# memory before the first update. Set this before any NumPy import; callers
+# can explicitly opt back in through the environment.
+os.environ.setdefault('NUMPY_MADVISE_HUGEPAGE', '0')
+if 'train' in sys.argv:
+    # PyTorch's local autotune JSON is not safe for concurrent writers from
+    # independent trainers. Keep the caller's cache volume, isolate writers.
+    for cache_key in ('TORCHINDUCTOR_CACHE_DIR', 'TRITON_CACHE_DIR'):
+        if cache_key in os.environ:
+            os.environ[cache_key] = str(Path(os.environ[cache_key]) / 'processes' / str(os.getpid()))
 
 from cot_navigation.config import dump_config, load_config
 from cot_navigation.data.generate import generate_context, generate_parametric
@@ -54,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
             cmd.add_argument("--resume", dest="resume", action="store_true", default=True)
             cmd.add_argument("--no-resume", dest="resume", action="store_false")
         if name == "prepare":
-            cmd.add_argument("--protocols", nargs="+", choices=("direct", "path", "dfs_state", "bfs_state", "dfs_nodes", "bfs_nodes", "filler"),
+            cmd.add_argument("--protocols", nargs="+", choices=("direct", "path", "dfs_state", "bfs_state", "dfs_nodes", "dfs_nodes_backtrack", "bfs_nodes", "bfs_nodes_expand", "filler"),
                              default=["direct", "path", "dfs_state"])
             cmd.add_argument("--force-validate", action="store_true", help="rerun structural audits even if receipt matches")
 

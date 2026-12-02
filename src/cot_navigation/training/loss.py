@@ -53,7 +53,8 @@ def combine_losses(
     # No-trace protocols keep their original answer objective. Scaling the
     # coefficients to sum to two preserves the lambda=1 baseline exactly.
     weighted = (2.0 / (1.0 + trace_lambda)) * (answer + trace_lambda * trace)
-    task = torch.where(has_answer, torch.where(has_trace, weighted, answer), zeros)
+    # Prefix-only examples intentionally have trace targets without an answer.
+    task = torch.where(has_trace, weighted, torch.where(has_answer, answer, zeros))
     walk_term = torch.where(has_walk, walk, zeros)
     total = None
     if n_task > 0:

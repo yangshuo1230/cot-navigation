@@ -1,0 +1,307 @@
+{
+  "schema": "navigation_training_cohort_v1",
+  "cohort": "dfs_paired_matched400k_l9donor_s0123_20261109",
+  "models": [
+    {
+      "id": "dfs_state_l6_p0_s0",
+      "group": "l6_p0",
+      "layers": 6,
+      "seed": 0,
+      "error_rate": 0.0,
+      "training_arm": "matched_clean",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l6_p0/s0",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l6_p30_s0",
+      "group": "l6_p30",
+      "layers": 6,
+      "seed": 0,
+      "error_rate": 0.3,
+      "training_arm": "correction",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l6_p30/s0",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l6_p0_s1",
+      "group": "l6_p0",
+      "layers": 6,
+      "seed": 1,
+      "error_rate": 0.0,
+      "training_arm": "matched_clean",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l6_p0/s1",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l6_p30_s1",
+      "group": "l6_p30",
+      "layers": 6,
+      "seed": 1,
+      "error_rate": 0.3,
+      "training_arm": "correction",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l6_p30/s1",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l6_p0_s2",
+      "group": "l6_p0",
+      "layers": 6,
+      "seed": 2,
+      "error_rate": 0.0,
+      "training_arm": "matched_clean",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l6_p0/s2",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l6_p30_s2",
+      "group": "l6_p30",
+      "layers": 6,
+      "seed": 2,
+      "error_rate": 0.3,
+      "training_arm": "correction",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l6_p30/s2",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l6_p0_s3",
+      "group": "l6_p0",
+      "layers": 6,
+      "seed": 3,
+      "error_rate": 0.0,
+      "training_arm": "matched_clean",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l6_p0/s3",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l6_p30_s3",
+      "group": "l6_p30",
+      "layers": 6,
+      "seed": 3,
+      "error_rate": 0.3,
+      "training_arm": "correction",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l6_p30/s3",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l9_p0_s0",
+      "group": "l9_p0",
+      "layers": 9,
+      "seed": 0,
+      "error_rate": 0.0,
+      "training_arm": "matched_clean",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l9_p0/s0",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l9_p30_s0",
+      "group": "l9_p30",
+      "layers": 9,
+      "seed": 0,
+      "error_rate": 0.3,
+      "training_arm": "correction",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l9_p30/s0",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l9_p0_s1",
+      "group": "l9_p0",
+      "layers": 9,
+      "seed": 1,
+      "error_rate": 0.0,
+      "training_arm": "matched_clean",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l9_p0/s1",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l9_p30_s1",
+      "group": "l9_p30",
+      "layers": 9,
+      "seed": 1,
+      "error_rate": 0.3,
+      "training_arm": "correction",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l9_p30/s1",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l9_p0_s2",
+      "group": "l9_p0",
+      "layers": 9,
+      "seed": 2,
+      "error_rate": 0.0,
+      "training_arm": "matched_clean",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l9_p0/s2",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l9_p30_s2",
+      "group": "l9_p30",
+      "layers": 9,
+      "seed": 2,
+      "error_rate": 0.3,
+      "training_arm": "correction",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l9_p30/s2",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l9_p0_s3",
+      "group": "l9_p0",
+      "layers": 9,
+      "seed": 3,
+      "error_rate": 0.0,
+      "training_arm": "matched_clean",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l9_p0/s3",
+      "expected_final_step": 400000
+    },
+    {
+      "id": "dfs_state_l9_p30_s3",
+      "group": "l9_p30",
+      "layers": 9,
+      "seed": 3,
+      "error_rate": 0.3,
+      "training_arm": "correction",
+      "donor_depth": 9,
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_l9donor_s0123_20261109/dfs_state/l9_p30/s3",
+      "expected_final_step": 400000
+    }
+  ],
+  "donor_pool": {
+    "data/scale_v1/context_l4w4_n16_m24_train50000_s0": {
+      "path": "data/natural_correction/paired_natural_l9_original_recipe_20261109/dfs_state_81d34b55985ca14cbae49b60.npz",
+      "sha256": "3f7aedd43ed7409fbb29fc1b7d810bc54d3ca0996f4f2f1ccfa1884eee9dc14a"
+    },
+    "data/scale_v1/context_l4w6_n24_m36_train50000_s0": {
+      "path": "data/natural_correction/paired_natural_l9_original_recipe_20261109/dfs_state_73b5c700dcd3d103b566f364.npz",
+      "sha256": "1e159ac0274a7d1efc6b32ccd89ebb918bbddc94ea653c160f0a749ac7b454f4"
+    },
+    "data/scale_v1/context_l4w8_n32_m48_train50000_s0": {
+      "path": "data/natural_correction/paired_natural_l9_original_recipe_20261109/dfs_state_e4f2932f573deb4d20a28c0e.npz",
+      "sha256": "2e660680a4b471a552709f93fd77a30d635b213aa63664db6706f6e2257a2ff1"
+    },
+    "data/scale_v1/context_l6w6_n36_m54_train50000_s0": {
+      "path": "data/natural_correction/paired_natural_l9_original_recipe_20261109/dfs_state_3340aa7130759bd68696c18c.npz",
+      "sha256": "e36aff9628f99d5ecce82ccbd0ec4ffde705191d44827d816b87b7185add612e"
+    },
+    "data/scale_v1/context_l8w8_n64_m96_train50000_s0": {
+      "path": "data/natural_correction/paired_natural_l9_original_recipe_20261109/dfs_state_3ab766068ea60398c2159350.npz",
+      "sha256": "52c6c4993c1204e9a7ca8783d20cec3ec9a04e10570ae55f4948e51d5de68a50"
+    },
+    "data/scale_v1/context_l10w10_n100_m150_train50000_s0": {
+      "path": "data/natural_correction/paired_natural_l9_original_recipe_20261109/dfs_state_76b9d0599fc45ef917a322f6.npz",
+      "sha256": "2e8bcff84020742d0aaeafe089d1c708d654c67780cb5175c1841d16c46c7849"
+    }
+  },
+  "historical_comparison": [
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l6_p0/s0",
+      "checkpoint_sha256": "112dd2009039a1ecbecb99ea7b1890102a7b2a3077f14fe99bf7501115c888fb",
+      "config_sha256": "0025efee7fa63609cf1b0779b33328e39ea3b5a3fb9dd8755bb7a16e39db0f93",
+      "final_report_sha256": "3fdaa2bd7000fe422052c98deec82b9d11aa71d74c33d681c5ef70f3099a4860"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l6_p30/s0",
+      "checkpoint_sha256": "67f35ac71b245acc260c6584ed2456043318e374f1cf0b48fa69fe8de4e922ed",
+      "config_sha256": "b02c474142cefa3ddc7f5c7418a465eae6c5109546186b646a9fca06da6c81c7",
+      "final_report_sha256": "9f269e49ee2814cd2a9763d438396dbb229019bd8b9aa801836b99cb179b1573"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l6_p0/s1",
+      "checkpoint_sha256": "3f6535fbcd44796102ebca332e71f0b3a8e27285a6878a98b63fa3fda49cfdc2",
+      "config_sha256": "bcc6a70189a9d4e791108c3899012796a9a59cc7c1f3e4fabf404145ccaa01f0",
+      "final_report_sha256": "275cf0b5a3cf81637f77955c2f3c5ac4dd1138491ee344f39bc437dc2166d44d"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l6_p30/s1",
+      "checkpoint_sha256": "e076333daa8e7403dccf57d99586cb3051f3a1377a26e2346e543a2ec67d644e",
+      "config_sha256": "bd4cc17f018fbff135b301ace8bf31313090e833043fdd7d1542e4fe436cf14d",
+      "final_report_sha256": "1e0c29e04bfd845059db2131b727401287f89b4a38a8788a66534e6dc6cd1c02"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l6_p0/s2",
+      "checkpoint_sha256": "0c57c2430c922aa56a617d0bfd710168a78e22f191ab55b289f6fae32c131c3c",
+      "config_sha256": "f995f1e4f7450de432b73b5b079f18d45db1e8dc9f5fc118af975dd503f80920",
+      "final_report_sha256": "2916ada580bb03df3f7d26101c987fb7165c53d0ff7dd8bf289a15f1f3c05ef7"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l6_p30/s2",
+      "checkpoint_sha256": "7d8cb08775f007a38ea9e59739e0cfaa3a4658463fb6a8e6703da3ad48d9d702",
+      "config_sha256": "224e8a77c49789e4420681d8da64cd00daf0cdb6f95dea951be104441961e8df",
+      "final_report_sha256": "23a28facb5533127d60b089ea01a8dbab056e44fa2520b34ad8bb1ef8197ffb7"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l6_p0/s3",
+      "checkpoint_sha256": "ec281c25df4b48efefc3631466b89ea187e92b5c0b068bf218c921b0c80e4d14",
+      "config_sha256": "083e40e69ae88d039d9a5b377713b9821ba18d6ae90b12c5fadcba4ffad31b78",
+      "final_report_sha256": "a36dadacaf8bc8bac9c326c506b8fb51369b1bc1bff45c21cd03d7dd94c3306e"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l6_p30/s3",
+      "checkpoint_sha256": "9901466f5fcd5838ff8d99185d6026c39464e55dc17790c7e00856ffa03e0dee",
+      "config_sha256": "93adc4ada38df9fcb43d58187b4cc63ef02f161c319ac49dc6f2e5049a3af61f",
+      "final_report_sha256": "ad1983a83bcb96caf189f2af07b1a42dd1ed932cf36a26ee3297a7e21bbb50d3"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l9_p0/s0",
+      "checkpoint_sha256": "890ec8d713eb9daceffbd6dda00813ec0f9b3a556a4f983ae829cc7953d6d2ff",
+      "config_sha256": "c91f9c84742275bdf7df115445275583bac522e65f2d40c45190d2205c80f0e1",
+      "final_report_sha256": "789be61e084f56283e455eedd6e96b06634d453afe8d5b60d40cbb9cf9aea4f2"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l9_p30/s0",
+      "checkpoint_sha256": "b9aac3129b1cff79bc3ae87ad5da9ade2cc98c6cacab516d739450aa819b7d09",
+      "config_sha256": "848d09f430159f1bca855631b07785f9ab052c1b513376bc0c94cea8a25340a6",
+      "final_report_sha256": "60943f10d9c2c1a8bd564a8d5d65e53e55a99916582ecf64873939a0bef85b72"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l9_p0/s1",
+      "checkpoint_sha256": "31df6fa7cb05daec18baad7220c27790d92388b3e14b950796f08eb8a98ebc8a",
+      "config_sha256": "e8062e3da3197f0c23c0925f1224e4040c36d21cf1058f61973c981dee376606",
+      "final_report_sha256": "203b09946b32fef02c839e30031a747a70cca8d1cae4ccee6570a1f9899652ee"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l9_p30/s1",
+      "checkpoint_sha256": "e4ffdb63cd43849601fbd2c7e6d4eaafa197304ab1d7f4608e768e1e6d72a56d",
+      "config_sha256": "3d41d3fe1a21154a55f29a9dd71ae601afe5436b2e60de5e39001e25811f8f9e",
+      "final_report_sha256": "451f82fc4cd694b588e40cd336ad055ec02870cdfe44ef2c7f4afddf62ffe996"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l9_p0/s2",
+      "checkpoint_sha256": "6ffae42f14866cda4d6a8b1d1938926e7838c153e029e52b13da58aec1e8940f",
+      "config_sha256": "75f32dd4624470e182e731a0bf59d0a76c11d419e34d83ad6526457c1e67c206",
+      "final_report_sha256": "5f920832b886e1401fc46153ae4e63f12e35f91863e0d10db65a70b6cf4265e4"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l9_p30/s2",
+      "checkpoint_sha256": "26830c7baa758ad11d6efd4550b74e78a37f4b92c21db859fe7388a208c9fa83",
+      "config_sha256": "5c119b3e4257a48ca1a3052d0152d1fab910f357628f47a805167b21bef3bd09",
+      "final_report_sha256": "c1e4e018b026288f097ff6d02567803f5b00b954c3fa24977bd2884b7c86313d"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l9_p0/s3",
+      "checkpoint_sha256": "76c649417ff6bde78b1b92d37e0e4b80606e8c6557a286d6419ce65ed18eadf6",
+      "config_sha256": "0eb4944cbf8f5a5844b101a5af9a0382119d393a16437bf159319ad0fa258c82",
+      "final_report_sha256": "59a8af7d560e315bbb8fa2fd5efb8eb5149fe08fc595c2ff73cc87393035bc30"
+    },
+    {
+      "run": "/mnt/ningxuefei/yangshuo/cot-navigation-unified/outputs/correction_paired_natural/launches/dfs_paired_matched400k_s0123_20261104/dfs_state/l9_p30/s3",
+      "checkpoint_sha256": "6a4c71c3facbde601569ba6333d438fff9d91d304d859b82249472e86f101e08",
+      "config_sha256": "5a23a7b97c0b7e91b4c64a1614374bbb809a857431357d2dbe987d61b469dab8",
+      "final_report_sha256": "90db6849face49015cef2f46de8c027c768c2bf83a44c01767c5524fad16b941"
+    }
+  ],
+  "controls": "Original explicit 400k recipe. New 9-layer pool, with its own matched-clean control."
+}

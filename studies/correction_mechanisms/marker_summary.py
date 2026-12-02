@@ -19,6 +19,26 @@ def read(path):
         return json.load(f)
 
 
+def detection_metrics(row):
+    """Record-level confusion matrix; a MISTAKE predicts that this record is bad."""
+    tp, fp = row['true_marks'], row['false_marks']
+    fn = row['error_records'] - tp
+    tn = row['scored_records'] - row['error_records'] - fp
+    assert min(tp, tn, fp, fn) >= 0
+    assert tp + tn + fp + fn == row['scored_records']
+
+    def ratio(a, b):
+        return a / b if b else None
+
+    recall, specificity = ratio(tp, tp+fn), ratio(tn, tn+fp)
+    return dict(tp=tp, tn=tn, fp=fp, fn=fn,
+        precision=ratio(tp, tp+fp), recall=recall, specificity=specificity,
+        f1=ratio(2*tp, 2*tp+fp+fn), accuracy=ratio(tp+tn, tp+tn+fp+fn),
+        balanced_accuracy=(recall+specificity)/2 if recall is not None and specificity is not None else None,
+        false_positive_rate=ratio(fp, fp+tn), false_negative_rate=ratio(fn, fn+tp),
+        error_prevalence=ratio(tp+fn, tp+tn+fp+fn))
+
+
 def aggregate(manifest_path):
     from cot_navigation.config import load_config
     from cot_navigation.protocols.tokenizer import Tokenizer
@@ -51,7 +71,8 @@ def aggregate(manifest_path):
             assert data['complete'] and data['identity']['model']['id'] == model['id']
             result['sources'][str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
             c = Counter(queries=0, auditable_marks=0, true_marks=0, false_marks=0,
-                immediate_repairs=0, whole_repaired=0, error_records=0, raw_covered=0, raw_known=0)
+                immediate_repairs=0, whole_repaired=0, error_records=0, scored_records=0,
+                raw_covered=0, raw_known=0)
             for t in data['rows']:
                 rr = t['records']
                 true = sum(r['true_cancel'] for r in rr)
@@ -60,10 +81,12 @@ def aggregate(manifest_path):
                     not rr[i+1]['bad'] and rr[i+1]['action_legal'] and
                     not rr[i+1]['cancel'] for i, r in enumerate(rr))
                 assert true + false == sum(r['cancel'] for r in rr)
+                assert true == sum(r['bad'] and r['cancel'] for r in rr)
+                assert false == sum(not r['bad'] and r['cancel'] for r in rr)
                 c.update(queries=1, auditable_marks=true+false, true_marks=true,
                     false_marks=false, immediate_repairs=repairs,
                     whole_repaired=int(repairs > 0 and t['trace_valid'] and t['correct']),
-                    error_records=sum(r['bad'] for r in rr))
+                    error_records=sum(r['bad'] for r in rr), scored_records=len(rr))
                 if task == 'main' and t['query'] in tokens:
                     trace = tokens[t['query']]
                     assert hashlib.sha256(np.asarray(trace, np.int32).tobytes()).hexdigest() == t['trace_sha256']
@@ -74,12 +97,33 @@ def aggregate(manifest_path):
         totals = {k: sum(r[k] for r in rows) for k in rows[0] if k != 'seed'}
         totals['raw_marks'] = totals['raw_known'] if totals['raw_covered'] == totals['queries'] else None
         totals['per_seed'] = rows
+        assert totals['scored_records'] == summary['tasks'][task][group]['all']['n']
+        totals['detection'] = detection_metrics(totals)
+        for row in rows:
+            row['detection'] = detection_metrics(row)
         # Independent record-audit definition; shared replay counts remain in the source summary.
         totals['shared_replay_true_marks'] = summary['tasks'][task][group]['true_marks']
         totals['shared_replay_repairs'] = summary['tasks'][task][group]['repairs']
         result['groups'].setdefault(task, {})[group] = totals
     out = ROOT / 'outputs/analysis/correction_mechanisms' / manifest['cohort']
     (out / 'marker_counts.json').write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding='utf-8')
+    lines = ['# 自然 MISTAKE 检错：混淆矩阵与分类指标', '',
+        '单位是可核验完整动作记录；实际正类=记录出错，预测正类=该记录输出 MISTAKE。',
+        'TP：错误且标记；TN：无错且未标记；FP：无错但标记；FN：错误但未标记。',
+        '仅统计严格语义审计可评分范围，非法动作后的后缀与不完整记录排除。每组两种子合计；保留每种子结果于 JSON。',
+        'Precision=TP/(TP+FP)；Recall=TP/(TP+FN)；Specificity=TN/(TN+FP)；F1=2TP/(2TP+FP+FN)。',
+        'Accuracy=(TP+TN)/总记录数；Balanced accuracy=(Recall+Specificity)/2。分母为零记作缺失。',
+        '检错准确率与导航答案准确率、整条 CoT 合法率分别衡量不同目标。多数无错记录会使 Accuracy 偏高，应同时查看 Recall、F1 与平衡准确率。']
+    for task, groups in result['groups'].items():
+        lines += ['', '## '+task, '', '|模型组|TP|TN|FP|FN|Precision|Recall|F1|Specificity|Accuracy|Balanced accuracy|',
+                  '|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|']
+        for group, row in groups.items():
+            if int(group.split('_p')[1]) == 0: continue
+            m = row['detection']
+            rates = ['—' if m[k] is None else f'{m[k]:.2%}' for k in
+                     ['precision','recall','f1','specificity','accuracy','balanced_accuracy']]
+            lines.append('|'+group+'|'+'|'.join(str(m[k]) for k in ['tp','tn','fp','fn'])+'|'+'|'.join(rates)+'|')
+    (out/'MARKER_METRICS.md').write_text('\n'.join(lines)+'\n', encoding='utf-8')
     print('MARKER SUMMARY', len(result['sources']), 'frozen files; no inference')
 
 
@@ -149,6 +193,38 @@ def plot(data, manifest, out):
     save(fig, out, '09_main_raw_mistake_counts', '普通 N100：原始 MISTAKE 全量计数与可核验计数',
          '仅普通 N100 保留完整原始 token，逐轨迹哈希核对；其他图原始全量未知，不以可核验计数代替。\n'
          '每组两种子合计 512 条；整条修复按轨迹去重；完整计数、误报及每种子结果见 marker_counts.json。')
+    if all('detection' in data['groups'][task][g] for _,g in panels for task in TASKS):
+        from matplotlib.ticker import PercentFormatter
+        for name, specs2, title, percent in [
+            ('10_mistake_confusion', [('tp','TP 标对'),('tn','TN 正确未标'),('fp','FP 误标'),('fn','FN 漏标')],
+             '自然 MISTAKE 检错：TP、TN、FP、FN', False),
+            ('11_mistake_detection_metrics', [('precision','精确率'),('recall','召回率'),('f1','F1'),
+                ('specificity','特异度'),('accuracy','准确率'),('balanced_accuracy','平衡准确率')],
+             '自然 MISTAKE 检错：分类指标', True)]:
+            fig, aa = plt.subplots(len(panels), len(TASKS), figsize=(23,3*len(panels)+2), squeeze=False)
+            fig.subplots_adjust(top=.94,bottom=.13,hspace=.65,wspace=.3)
+            palette=['#459B76','#277DA1','#E9A23B','#D65A4A','#8864AA','#6E777D']
+            for row,(depth,g) in enumerate(panels):
+                for col,task in enumerate(TASKS):
+                    ax=aa[row,col];metrics=data['groups'][task][g]['detection']
+                    for x,((key,caption),color) in enumerate(zip(specs2,palette)):
+                        y=metrics[key]
+                        if y is None:
+                            ax.text(x,.02,'缺失',ha='center',fontsize=8);continue
+                        ax.bar(x,y,width=.65,color=color,label=caption)
+                        ax.text(x,y,f'{y:.1%}' if percent else str(y),ha='center',va='bottom',fontsize=8)
+                    if row==0: ax.set_title(LABELS[col].replace('\n',' '),fontsize=13)
+                    ax.set_xticks(range(len(specs2)),
+                        ['精确率','召回率','F1','特异度','准确率','平衡\n准确率'] if percent else ['TP','TN','FP','FN'],fontsize=8)
+                    if col==0: ax.set_ylabel(f'{depth}层 / {label(g)}\n'+('比例' if percent else '记录数'))
+                    if percent: ax.set_ylim(0,1.15);ax.yaxis.set_major_formatter(PercentFormatter(1))
+                    else:
+                        maximum=max(data['groups'][task][gg]['detection'][k] for _,gg in panels for k,_ in specs2)
+                        ax.set_ylim(0,max(1,maximum)*1.18)
+                    ax.spines[['top','right']].set_visible(False);ax.grid(axis='y',alpha=.15)
+            save(fig,out,name,title,
+                 '实际正类＝完整记录出错；预测正类＝该记录输出 MISTAKE。TP 错且标记；TN 无错未标；FP 无错却标记；FN 错但未标。\n'
+                 '同一可核验范围；每组两种子合计；排除不可评分后缀。分类准确率不等于导航答案准确率；类别不平衡时结合召回率、F1 与平衡准确率解读。')
 
 
 if __name__ == '__main__':

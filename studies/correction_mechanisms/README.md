@@ -63,3 +63,15 @@ MISTAKE 标注/本条修复/整条修复计数，第9张普通N100原始token全
 `report.py --manifest ...` 复用同一底座绘图。Windows自动使用微软雅黑；Linux可通过
 `COT_PLOT_FONT` 指定中文字体。其他图未保留原始token，原始全量标记次数为空，
 不能用可评分记录中的标记数量替代。所有新图附有统计口径，原始结果文件不变。
+
+2026-11-04 最终回答格式：导航最终回答使用 TP/TN/FP/FN、Precision、Recall、F1、
+Specificity、Balanced accuracy、全样本Accuracy、无效回答和覆盖率；规则见根目录
+AGENTS.md 与 behavior/PROTOCOL.md。`answer_summary.py --manifest ...` 对既有冻结结果
+做 CPU 汇总，输出 `ANSWER_METRICS.md` 和 `answer_metrics.json`。当前仅可达正样本，
+负类指标不可评估；无效回答单列并在全样本准确率中计错。不要与 MISTAKE 检错混淆。
+
+2026-11-04 更全面的同次评估已完成：见 `FULL_LOGIT_OUTCOMES.md`。8个旧版6层200k
+checkpoint，正负各256条/模型，实际缓存解码logit与完整CoT/最终回答同源。
+入口 `full_logit_outcomes.py`，CPU汇总 `full_logit_report.py`；输出在
+`outputs/analysis/error_logit_margin/legacy6_full_exact_b128_20261104/`。
+不要混入已停止的batch32试运行；源文件/权重/标签/分解核验见 `audit.json`。

@@ -56,7 +56,8 @@ class Job:
 
 def plan_record(jobs: list[Job]) -> dict:
     return {job.name: {"depends_on": job.depends_on,
-                      "config": to_plain(load_config([job.config], job.overrides))} for job in jobs}
+                      "config": to_plain(load_config([job.config], job.overrides)),
+                      **({'resume_from':str(job.resume_from)} if getattr(job,'resume_from',None) else {})} for job in jobs}
 
 
 def check_resume_plan(previous: dict, current: dict):
@@ -77,7 +78,8 @@ def check_resume_plan(previous: dict, current: dict):
             "train": {"trace_loss_lambda": 1.0, "shuffle_context_edges": False, "query_hops": "all",
                       "curriculum_stage_steps": [], "walk_loss_mode": "fixed",
                       "walk_loss_weight": 1.0, "walk_balance_decay": 0.98,
-                      "task_only": False, "skip_knowledge_stage": False},
+                      "task_only": False, "skip_knowledge_stage": False,
+                      "trace_weight_policy": "fixed"},
             "tracking": {"variant": "baseline"},
         }
         for section, defaults in additions.items():
@@ -96,7 +98,9 @@ def check_resume_plan(previous: dict, current: dict):
             # prevent resuming a historical run after a throughput upgrade.
             for key in ('eval_interval', 'free_eval_interval', 'save_interval',
                         'log_interval', 'max_tokens_per_microbatch',
-                        'max_padding_fraction', 'compile_loss'):
+                        'max_padding_fraction', 'compile_loss', 'compile_model_loss',
+                        'flat_prepared_cache', 'prepared_cache_root', 'render_cache_limit',
+                        'semantic_evaluation', 'evaluate_previous_stage'):
                 cfg['train'].pop(key, None)
             for key in ('free_batch_size', 'free_max_cache_mb', 'free_max_prefill_tokens',
                         'compile_generation', 'test_samples', 'final_checkpoints',
@@ -155,6 +159,9 @@ def checkpoint_step(path):
 
 def job_complete(job):
     """A full checkpoint is not completion if required test reports failed."""
+    receipt = getattr(job, "completion_receipt", None)
+    if receipt is not None:
+        return receipt.is_file()
     latest = job.output / "checkpoints/latest.pt"
     if not latest.exists() or checkpoint_step(latest) < job.steps:
         return False
@@ -206,13 +213,22 @@ def initialization_only(output):
                     for p in output.iterdir()))
 
 
+def gpu_available(row, shared=()):
+    """Busy GPUs remain excluded unless explicitly shared with sufficient memory."""
+    return row['idle'] or (row['index'] in shared and row['memory_free_mb'] >= 20000)
+
+
 def run_jobs(args, jobs, output, selected, env):
     done, pending, running = set(), list(jobs), {}
     lookup = {job.name: job for job in jobs}
     checkpoints = {}
     for job in jobs:
         latest = job.output / "checkpoints/latest.pt"
-        if args.resume and latest.exists():
+        if args.resume and getattr(job, "completion_receipt", None) is not None:
+            if job_complete(job):
+                done.add(job.name)
+                pending.remove(job)
+        elif args.resume and latest.exists():
             checkpoints[job.name] = latest
             if job_complete(job):
                 done.add(job.name); pending.remove(job)
@@ -222,6 +238,11 @@ def run_jobs(args, jobs, output, selected, env):
                 print(f"Retrying initialization (no training checkpoint/updates): {job.name}", flush=True)
             else:
                 raise RuntimeError(f"{job.output} has records but no resumable checkpoint; use a new --run-name")
+        if job.name not in done and job.name not in checkpoints and getattr(job,'resume_from',None):
+            source=Path(job.resume_from)
+            if not source.is_file() or checkpoint_step(source)>=job.steps:
+                raise RuntimeError(f'Invalid continuation checkpoint: {source}')
+            checkpoints[job.name]=source
     last_status = 0
     try:
         while pending or running:
@@ -239,7 +260,7 @@ def run_jobs(args, jobs, output, selected, env):
                 done.add(item["job"].name)
                 print(f"Finished {item['job'].name} in {(time.monotonic()-item['started'])/60:.1f} min", flush=True)
             ready = [job for job in pending if job.depends_on is None or job.depends_on in done]
-            idle = [row["index"] for row in idle_gpus() if row["idle"] and row["index"] in selected
+            idle = [row["index"] for row in idle_gpus() if gpu_available(row,getattr(args,'share_gpus',())) and row["index"] in selected
                     and row["index"] not in running] if ready else []
             for gpu, job in zip(idle, ready):
                 parent = lookup[job.depends_on].output / "checkpoints/latest.pt" if job.depends_on else None
@@ -317,6 +338,9 @@ def execute(args, output, jobs, argv, *, script_path=None, data_preparer=None):
     unknown = set(selected) - {row["index"] for row in inventory}
     if unknown:
         raise ValueError(f"GPU indices do not exist: {sorted(unknown)}")
+    shared=getattr(args,'share_gpus',())
+    if not set(shared)<=set(selected):
+        raise ValueError('--share-gpus must be a subset of selected GPUs')
     plan = plan_record(jobs)
     lookup = {job.name: job for job in jobs}
     print(f"Run: {args.run_name}\nOutput: {output}\nJobs: {len(jobs)}", flush=True)
@@ -328,7 +352,8 @@ def execute(args, output, jobs, argv, *, script_path=None, data_preparer=None):
     print("Idle selected GPUs: " + str([row["index"] for row in inventory if row["idle"] and row["index"] in selected]), flush=True)
     if args.dry_run:
         return 0
-    if not selected or (not args.wait and not any(row["idle"] and row["index"] in selected for row in inventory)):
+    if shared:print(f'Explicitly shared GPUs: {list(shared)}; require at least20GB free; one cohort job per GPU.',flush=True)
+    if not selected or (not args.wait and not any(gpu_available(row,shared) and row["index"] in selected for row in inventory)):
         raise RuntimeError("No selected GPU is idle; nothing started. Use --wait to queue.")
     if output.exists() and not args.resume:
         raise RuntimeError(f"{output} already exists; use --resume with matching options or a new --run-name")

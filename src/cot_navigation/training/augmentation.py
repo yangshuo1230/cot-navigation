@@ -7,7 +7,7 @@ from dataclasses import replace
 import numpy as np
 from cot_navigation.protocols.render import render_task
 
-SEARCH_PROTOCOLS = {"dfs_state", "bfs_state", "dfs_nodes", "bfs_nodes"}
+SEARCH_PROTOCOLS = {"dfs_state", "bfs_state", "dfs_nodes", "dfs_nodes_backtrack", "bfs_nodes", "bfs_nodes_expand"}
 
 
 def with_body(row, body):

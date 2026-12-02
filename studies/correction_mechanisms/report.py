@@ -59,7 +59,7 @@ def plot(manifest,behavior,oracle,states,histories,out):
     groups={depth:sorted([g for g,e in entries.items() if e['layers']==depth],key=lambda g:entries[g]['error_rate']) for depth in depths}
     fig,aa=plt.subplots(len(depths),2,figsize=(13,8),squeeze=False);fig.subplots_adjust(top=.87,bottom=.22,hspace=.36)
     for row,depth in enumerate(depths):
-        for col,(metric,title) in enumerate([('correct','回答准确率'),('valid','整条 CoT 合法率')]):
+        for col,(metric,title) in enumerate([('correct','回答严格召回率（仅正样本）'),('valid','整条 CoT 合法率')]):
             ax=aa[row,col]
             for g in groups[depth]:
                 if oracle.get('complete'):
@@ -75,7 +75,7 @@ def plot(manifest,behavior,oracle,states,histories,out):
     if oracle.get('complete'):
         save(fig,out,'01_forced_mistake','强制 MISTAKE 与自然生成对比','仅可达正样本；同层数对照；每组两个初始化种子；4K 上下文；不提供正确修复。')
     else:
-        save(fig,out,'01_natural_accuracy_validity','自然生成：回答准确率与整条 CoT 合法率','仅可达正样本；同层数对照；每组两个初始化种子；4K 上下文；暂不做强制 MISTAKE。')
+        save(fig,out,'01_natural_accuracy_validity','自然生成：回答严格召回率与整条 CoT 合法率','仅可达正样本；严格召回率＝TP/全部正样本（无效回答计失败）；TN/FP 无负样本支持。\n完整 TP/TN/FP/FN、无效回答及分类指标见 ANSWER_METRICS.md；同层数对照，每组两种子，4K 上下文。')
     if behavior.get('complete'):
         fig,aa=plt.subplots(len(depths),5,figsize=(19,8),squeeze=False);fig.subplots_adjust(top=.87,bottom=.22,hspace=.40,wspace=.25)
         bins=['0','1','2','3-4','5+']
@@ -189,14 +189,20 @@ def main():
         '原始JSON保留每seed/位置支持量，基础行为保留长度调整、删失、首错、历史计数、回溯复现等全部模块。']
     if natural_skipped:lines.insert(2,'用户已取消后续自然行为分析；现有自然结果仅为未完成的历史快照，不补跑、不生成自然持续性图，也不计作本次完成要求。')
     if forced_skipped:lines.insert(2,'强制MISTAKE按用户要求暂缓，不运行、不生成干预图；本轮完成标准是探针/lens、完整自然分析和结果图。')
-    titles=['回答准确率与 CoT 合法率','前序错误与后续出错率','回溯后的错误持续性',
+    titles=['回答严格召回率与 CoT 合法率','前序错误与后续出错率','回溯后的错误持续性',
             '自然历史错误探针','字段身份与搜索状态探针','逐层词表读出',
-            '深层语义合法率','自然 MISTAKE 标注与修复','原始 MISTAKE 全量与可核验计数']
+            '深层语义合法率','自然 MISTAKE 标注与修复','原始 MISTAKE 全量与可核验计数',
+            'MISTAKE 检错混淆矩阵','MISTAKE 检错分类指标']
+    if (out/'ANSWER_METRICS.md').exists():
+        lines+=['','## 最终回答的统一分类汇报',
+                '[最终回答 TP/TN/FP/FN 与全部指标](ANSWER_METRICS.md)',
+                '此表针对导航最终回答，与下面 MISTAKE 检错指标分开。仅正样本测试不能评价负类表现。']
     if markers and not natural_skipped:
         lines+=['','MISTAKE 图的前五种图设置使用可评分完整记录计数；非法动作后的后缀和不完整记录无法判定标对或修复，不算作无错误。',
                 '只有普通 N100 保留了完整原始 token，可按轨迹哈希核验原始 MISTAKE 总量；其他图的原始总量未知。',
                 '下一条修复：标对后紧接的记录合法、无错误且不再取消。整条修复：存在上述修复且最终整条 CoT 合法并答对，按轨迹去重。',
-                '[完整计数（含误报、每种子与原始计数覆盖）](marker_counts.json)']
+                '[完整计数（含误报、每种子与原始计数覆盖）](marker_counts.json)',
+                '[TP/TN/FP/FN 与 Precision、Recall、F1 等完整表格](MARKER_METRICS.md)']
     for f in sorted((out/'figures').glob('*.png')):
         index=int(f.name.split('_',1)[0])-1
         title=titles[index] if 0<=index<len(titles) else f.stem

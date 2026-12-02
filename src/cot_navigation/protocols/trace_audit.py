@@ -8,8 +8,54 @@ joined by an edge. Answer correctness is reported separately by the caller.
 from collections import deque
 
 
+def explicit_node_error(tokens, label, adj, src, dst, tok, budget=False):
+    """Replay cursor moves. Return (first error, zero-based decision index)."""
+    stack = [src]
+    seen = {src}
+    stop = tok.stoi.get('<STOP>')
+    for pos, node in enumerate(tokens):
+        if node == stop:
+            return 'budget_termination', pos
+        if node not in adj:
+            return 'non_node_token', pos
+        if pos == 0:
+            if node != src:
+                return 'wrong_start', pos
+            continue
+        current = stack[-1]
+        if current == dst:
+            return 'goal_stop_error', pos
+        candidates = set(adj[current]) - seen
+        if candidates:
+            if node not in candidates:
+                if len(stack) > 1 and node == stack[-2]:
+                    return 'premature_backtrack', pos
+                return ('repeated_node' if node in seen else 'non_edge'), pos
+            stack.append(node)
+            seen.add(node)
+        else:
+            if len(stack) == 1:
+                return 'continued_after_exhaustion', pos
+            if node != stack[-2]:
+                return 'wrong_backtrack_parent', pos
+            stack.pop()
+    if tokens:
+        if stack[-1] == dst:
+            return (None, None) if label == 1 else ('terminal_inconsistent', len(tokens))
+        if len(stack) == 1 and not (set(adj[src]) - seen):
+            return (None, None) if label == 0 else ('terminal_inconsistent', len(tokens))
+    return ('budget_termination' if budget else 'early_stop'), len(tokens)
+
+
 def validate_trace(tokens, answer, protocol, adj, src, dst, tok, negative_path=False):
     """All graph nodes and trace node IDs use tokenizer IDs, not topology IDs."""
+    if protocol == 'bfs_nodes_expand':
+        from cot_navigation.protocols.bfs_expand import expansion_error
+        error, _, _ = expansion_error(tokens, answer, adj, src, dst, tok)
+        return {'valid': error is None, 'error': error}
+    if protocol == 'dfs_nodes_backtrack':
+        error, _ = explicit_node_error(tokens, answer, adj, src, dst, tok)
+        return {'valid': error is None, 'error': error}
     if protocol == 'direct':
         return {'valid': not tokens, 'error': None if not tokens else 'unexpected_trace'}
     if protocol in ('dfs_state','bfs_state'):

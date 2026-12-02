@@ -10,6 +10,33 @@ from collections import defaultdict
 from collections import Counter
 
 
+def classification_counts(c):
+    """Conventional valid-answer metrics and explicitly named full-support metrics."""
+    tp,tn,fp,fn=(c[k] for k in ('tp','tn','fp','fn'))
+    ip,ineg=c['invalid_positive'],c['invalid_negative']
+    positive,negative=tp+fn+ip,tn+fp+ineg
+    def ratio(a,b):return a/b if b else None
+    recall,specificity=ratio(tp,tp+fn),ratio(tn,tn+fp)
+    all_recall,all_specificity=ratio(tp,positive),ratio(tn,negative)
+    return dict(tp=tp,tn=tn,fp=fp,fn=fn,invalid_positive=ip,invalid_negative=ineg,
+        positive_support=positive,negative_support=negative,
+        precision=ratio(tp,tp+fp),recall=recall,specificity=specificity,
+        f1=ratio(2*tp,2*tp+fp+fn),
+        balanced_accuracy=(recall+specificity)/2 if recall is not None and specificity is not None else None,
+        all_positive_support_recall=all_recall,all_negative_support_specificity=all_specificity,
+        all_support_balanced_accuracy=(all_recall+all_specificity)/2 if all_recall is not None and all_specificity is not None else None,
+        answer_coverage=ratio(tp+tn+fp+fn,positive+negative),
+        answer_accuracy=ratio(tp+tn,positive+negative),
+        metric_denominators='conventional_valid_binary_and_separate_full_support_v1')
+
+
+def classification_cell(row):
+    if row['format_fail']:
+        return 'invalid_positive' if row['label']==1 else 'invalid_negative'
+    if row['label']==1:return 'tp' if row['correct'] else 'fn'
+    return 'tn' if row['correct'] else 'fp'
+
+
 def _recall(correct: int, support: int):
     if support == 0:
         return None
@@ -42,6 +69,7 @@ def _pack(rows: list[dict]) -> dict:
         "yes_recall": yes_recall,
         "no_recall": no_recall,
         "format_fail_rate": format_fail / n,
+        **classification_counts(Counter(classification_cell(row) for row in rows)),
     }
 
 
@@ -99,6 +127,7 @@ class MetricAccumulator:
             c["n_yes" if row["label"] == 1 else "n_no"] += 1
             c["n_correct"] += int(good)
             c["n_format_fail"] += int(row["format_fail"])
+            c[classification_cell(row)] += 1
             c['interrupted'] += int(row.get('cot_interrupted', False))
             c['forced_stop'] += int(row.get('forced_stop', False))
             c['interrupted_correct'] += int(good and row.get('cot_interrupted', False))
@@ -123,7 +152,8 @@ class MetricAccumulator:
                 "yes_recall": yes, "no_recall": no, "format_fail_rate": c["n_format_fail"] / n,
                 "cot_interrupted_rate": c['interrupted'] / n, "forced_stop_rate": c['forced_stop'] / n,
                 "interrupted_accuracy": _recall(c['interrupted_correct'], c['interrupted']),
-                "uninterrupted_accuracy": _recall(c['n_correct'] - c['interrupted_correct'], n - c['interrupted'])}
+                "uninterrupted_accuracy": _recall(c['n_correct'] - c['interrupted_correct'], n - c['interrupted']),
+                **classification_counts(c)}
 
     def result(self) -> dict:
         result = {"overall": self._finish(self.groups["overall"]["all"])}

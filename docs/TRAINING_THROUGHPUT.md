@@ -1,5 +1,60 @@
 # 训练吞吐优化
 
+## 2026-11-06：matched 自然错误池复测
+
+基于 `dfs_paired_matched_l12l4_400k_s0123_20261105/l12_p30_s0.yaml`，
+在 GPU0 使用公共 Trainer 复放第四阶段的实际采样、matched 曝光和长度加权 loss。
+短基准将模型深度设为6；每项预热20步、测100步，分五个区段同步计时。
+相同初始权重与随机状态，测量阶段各项均消费9,577,883个真实token。
+临时模型只在内存中，不创建训练记录、checkpoint或W&B run。
+
+| 执行配置 | 稳态区段中位数 ms/update | 结论 |
+|---|---:|---|
+| 64k tokens / 30% padding（当前默认） | 75.4 | 保留 |
+| 128k / 30% | 78.3 | 没有提速 |
+| 64k / 45% | 76.1 | 没有稳定提速 |
+| 128k / 45% | 80.3 | 没有提速 |
+
+128k两项均在测量期间遇到一次额外编译，均值分别263/289ms，不能当作稳态耗时。
+上述中位数是五个连续20步区段的中位数，避免将这次编译误报为持续训练性能。
+另两次独立默认配置复测约76–77ms/update，说明1ms左右差异不足以认定收益。
+
+实际12层完整训练日志中，第一至第四阶段平均 update_time 约
+36.8/49.2/82.3/125.4ms，数据采样/渲染部分约2.8/3.6/4.3/5.3ms。
+四阶段各100k步约8.16小时；训练中验证累计约8.5分钟，最终生成测试约23分钟。
+这里 data_time 不包含后续 collation、pinning 和 H2D，不能把其余耗时全部叫作GPU计算。
+后期图规模和序列变长是主要耗时来源；只降低验证频率收益有限。
+
+Profiler确认训练已经使用Flash Attention。LayerNorm反向、矩阵乘法、RoPE反向
+和大量小kernel启动仍有开销。`reduce-overhead` 在动态序列形状下出现超过51个
+CUDA Graph形状录制，预热开销过大，已停止探索，没有启用为默认配置。
+cuDNN替代后端也未在限定探索时间内完成预热，未取得可用稳态测量。
+这些结果不证明静态分桶后的CUDA Graph无效，但不能据此承诺加速。
+
+额外比较把编译器融合的LayerNorm替换为opaque原生ATen forward/backward：
+同轮默认76.90ms/update、替换后82.09ms/update（慢6.7%），显存峰值2.087/2.105GiB。
+CPU FP32/FP64单算子的值与输入/参数梯度逐值相同，GPU完整训练路径可执行；
+由于性能回退，没有进一步将其纳入生产，也没有宣称GPU数值等价性已完整验证。
+该实现仅在 `studies/correction_all_positions_grid/native_norm_experiment.py` 中作为实验对照，
+普通训练不会导入它。紧凑结果为 `l6_native_norm.json`。
+
+后续若继续优化，应优先验证有限长度分桶配合CUDA Graph、融合RoPE/归一化等路径。
+必须计入新增padding和编译/录制时间，并验证loss与梯度；目前没有测得这些进一步方案的收益。
+
+可复测（先确认GPU0空闲；外部timeout限制整个实验，包括数据预载和编译）：
+
+```bash
+CUDA_VISIBLE_DEVICES=0 timeout --signal=TERM --kill-after=10s 600s \
+  .venv/bin/python studies/correction_all_positions_grid/benchmark_training.py \
+  --config configs/generated/correction_paired_natural/dfs_paired_matched_l12l4_400k_s0123_20261105/l12_p30_s0.yaml \
+  --layers 6 --stage 4 --warmup 20 --steps 100 \
+  --variants baseline large_micro padding45 large_padding45 \
+  --report outputs/performance/matched_training_20261106/recheck.json
+```
+
+原始紧凑数据：`outputs/performance/matched_training_20261106/l6_stage4.json`。
+本轮保持生产训练器与正式实验配置不变；未通过修改batch、loss、数据分布或监督预算换取吞吐。
+
 2026-10-23 已应用到服务器 `/mnt/ningxuefei/yangshuo/cot-navigation`。
 本页记录共享训练器的吞吐优化；现已同步到普通 Transformer 和双路 attention 的各训练入口。课程步数、逻辑 batch、样本分布和 loss 权重不变。
 
