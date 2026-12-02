@@ -1,0 +1,21 @@
+data:
+  knowledge: parametric_graph
+  n_nodes: 32
+  n_edges: 48
+  node_vocab: 256
+  shapes:
+    balanced: {layers: 8, width: 4}
+  splits: {train: 0, val: 0, test: 0}
+  root: data/smoke_v2/parametric
+  data_seed: 1
+  graph_seeds: [0]
+  max_attempts: 5000
+  workers: 1
+  chunk_size: 64
+  audit_fraction: 1.0
+  min_edge_coverage: 4
+  n_walks: 400
+  walk_lengths: [1, 2, 3, 4]
+  query_ratios: [0.5, 0.2, 0.3]
+  graph_shape: balanced
+  graph_seed: 0
