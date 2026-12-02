@@ -65,20 +65,22 @@ def evaluate_policy(out, step, split, stores, tok, decoder, explicit):
         atomic(path,lambda p:p.write_text(json.dumps(dict(step=step,n=len(rows),joint=sum(r['joint'] for r in rows),rows=rows))))
 
 
-def main(depth,protocol):
+def main(depth,protocol,end=50000,entropy_beta=0.):
     tok=Tokenizer(256,enable_stop=True)
     explicit=protocol=='explicit'
     torch.set_num_threads(2)
     torch.manual_seed(SEED)
     parent=Path('outputs/n16_paired_frontier_sft_40k')/f'L{depth}_{protocol}'/'milestone_40000.pt'
-    out=Path('outputs/frontier_outcome_grpo_50k')/f'L{depth}_{protocol}'
+    suffix=f'_entropy{entropy_beta:g}' if entropy_beta else ''
+    out=Path(f'outputs/frontier_outcome_grpo_{end//1000}k{suffix}')/f'L{depth}_{protocol}'
     out.mkdir(parents=True,exist_ok=True)
     stores={n:ContextStore(p) for n,p in POOLS.items()}
     samplers={n:Sampler(s,'train',tok,SEED,True) for n,s in stores.items()}
     config=dict(protocol=protocol,depth=depth,parent=str(parent),sha256=hashlib.sha256(parent.read_bytes()).hexdigest(),
                 pools={str(n):s.fingerprint for n,s in stores.items()},queries=QUERIES,rollouts=GROUP,passes=2,
-                updates=50000,seed=SEED,temperature=1,lr=1e-5,clip=.2,reward='whole_trajectory_legal_and_correct_answer',
+                updates=end,seed=SEED,temperature=1,lr=1e-5,clip=.2,reward='whole_trajectory_legal_and_correct_answer',
                 context=4096,curriculum=[[10000,1,0,0],[20000,.3,.7,0],[50000,.15,.15,.7]])
+    if entropy_beta:config['entropy_beta']=entropy_beta
     cfg=out/'config.json'
     if cfg.exists():assert json.loads(cfg.read_text())==config
     else:atomic(cfg,lambda p:p.write_text(json.dumps(config,indent=2)))
@@ -102,7 +104,7 @@ def main(depth,protocol):
         evaluate_policy(out, step, split, stores, tok, decoder, explicit)
     evaluate('val')
     if step==0:evaluate('test')
-    while step<50000:
+    while step<end:
         batch+=1
         rng=np.random.default_rng([SEED,batch])
         torch.manual_seed(SEED+batch)
@@ -115,17 +117,18 @@ def main(depth,protocol):
         rewards=np.array([score(q,t,tok,explicit)[0] for q,t in zip(qs,seq)],dtype=float).reshape(QUERIES,GROUP)
         std=rewards.std(axis=1,keepdims=True)
         mixed=int((std>0).sum())
+        entropy=None
         if mixed:
             advantage=((rewards-rewards.mean(axis=1,keepdims=True))/(std+1e-6)).flatten()
             prompts=[(q.prompt,) for q in qs]
             actions=[torch.tensor(q.actions,device='cuda') for q in qs]
             for _ in range(2):
-                train_pass(model,opt,prompts,seq,old,advantage,tok,actions)
+                entropy=train_pass(model,opt,prompts,seq,old,advantage,tok,actions,entropy_beta)
                 step+=1
             with torch.no_grad():
                 for dest,src in zip(policy.parameters(),model.parameters(),strict=True):dest.copy_(src)
         if batch<=3 or batch%20==0:
-            print('batch',batch,'updates',step,'mixed',mixed,'joint',rewards.mean(),'sizes',sizes.tolist(),flush=True)
+            print('batch',batch,'updates',step,'mixed',mixed,'joint',rewards.mean(),'sizes',sizes.tolist(),'entropy',entropy,flush=True)
         if mixed and step%1000==0:
             atomic(out/f'grpo_{step:05}.pt',lambda p:torch.save(dict(step=step,batch=batch,model=model.state_dict(),optimizer=opt.state_dict()),p))
             evaluate('val')
@@ -136,5 +139,7 @@ if __name__=='__main__':
     parser=argparse.ArgumentParser()
     parser.add_argument('depth',type=int,choices=(6,12))
     parser.add_argument('protocol',choices=('implicit','explicit'))
+    parser.add_argument('--end',type=int,choices=(20000,50000),default=50000)
+    parser.add_argument('--entropy-beta',type=float,choices=(0.,.01),default=0.)
     a=parser.parse_args()
-    main(a.depth,a.protocol)
+    main(a.depth,a.protocol,a.end,a.entropy_beta)

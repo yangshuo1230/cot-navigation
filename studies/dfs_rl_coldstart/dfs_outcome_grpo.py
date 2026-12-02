@@ -122,9 +122,15 @@ class Decoder:
         return action,torch.where(pending,ans.gather(1,answer[:,None]).flatten(),lp.gather(1,action[:,None]).flatten())
 
 
-def train_pass(model,opt,qs,seq,old,adv,tok,actions=None):
+def policy_entropy(log_probs):
+    finite_log_probs=log_probs.masked_fill(torch.isneginf(log_probs),0.)
+    return -(log_probs.exp()*finite_log_probs).sum(-1)
+
+
+def train_pass(model,opt,qs,seq,old,adv,tok,actions=None,entropy_beta=0.):
     opt.zero_grad(set_to_none=True)
-    active=sorted(np.flatnonzero(adv),key=lambda j:len(seq[j]))
+    entropy_sum=0.
+    active=sorted(range(len(seq)) if entropy_beta else np.flatnonzero(adv),key=lambda j:len(seq[j]))
     lengths=sorted({len(qs[j][0]) for j in active})
     chunks=[]
     for length in lengths:
@@ -141,10 +147,12 @@ def train_pass(model,opt,qs,seq,old,adv,tok,actions=None):
             mask=torch.zeros((len(js),logits.size(-1)),device='cuda',dtype=torch.bool)
             mask.scatter_(1,torch.stack([actions[j] for j in js]),True)
             logits=logits.masked_fill(~mask[:,None,:],float('-inf'))
-            lp=logits.log_softmax(-1).gather(2,targets[:,:,None]).squeeze(2)
+            log_probs=logits.log_softmax(-1)
+            lp=log_probs.gather(2,targets[:,:,None]).squeeze(2)
             lp=lp.masked_fill(targets==tok.pad,0.)
         else:
-            lp=logits.log_softmax(-1).gather(2,targets[:,:,None]).squeeze(2)
+            log_probs=logits.log_softmax(-1)
+            lp=log_probs.gather(2,targets[:,:,None]).squeeze(2)
             constrained=x[:,n-1:]==tok.id('<STOP>')
             answer_logits=logits[:,:,[tok.no,tok.yes]].log_softmax(-1)
             ans_lp=answer_logits.gather(2,(targets==tok.yes).long()[:,:,None]).squeeze(2)
@@ -155,9 +163,16 @@ def train_pass(model,opt,qs,seq,old,adv,tok,actions=None):
         ratio=delta.clamp(-20,20).exp()
         a=torch.as_tensor(adv[js],dtype=torch.float32,device='cuda')[:,None]
         obj=torch.minimum(ratio*a,ratio.clamp(.8,1.2)*a)
+        if entropy_beta:
+            entropy=policy_entropy(log_probs)
+            if actions is None:
+                entropy=torch.where(constrained,policy_entropy(answer_logits),entropy)
+            obj=obj+entropy_beta*entropy
+            entropy_sum+=(entropy.detach()*mask).sum(1).div(lens).sum()/BATCH
         (-(obj*mask).sum(1).div(lens).sum()/BATCH).backward()
     torch.nn.utils.clip_grad_norm_(model.parameters(),1.,error_if_nonfinite=True)
     opt.step()
+    return float(entropy_sum)
 
 
 def atomic(path,save):
@@ -201,6 +216,8 @@ def main(args):
     config=dict(protocol=args.protocol,depth=args.depth,parent=str(ckpath),sha256=hashlib.sha256(ckpath.read_bytes()).hexdigest(),
                 dataset=store.fingerprint,queries=QUERIES,rollouts=GROUP,seed=SEED,temperature=1,clip=.2,
                 passes=2,lr=1e-5,updates=args.end,reward='completed_semantic_valid_and_correct',context=4096)
+    if args.entropy_beta:
+        config['entropy_beta']=args.entropy_beta
     if args.resume:
         config['resume']=str(args.resume)
     path=out/'config.json'
@@ -251,13 +268,14 @@ def main(args):
         r=outcomes[:,0].astype(float).reshape(QUERIES,GROUP)
         adv=((r-r.mean(1,keepdims=True))/(r.std(1,keepdims=True)+1e-6)).flatten()
         mixed=int((r.std(1)>0).sum())
+        entropy=None
         if mixed:
             for _ in range(2):
-                train_pass(model,opt,qs,seq,old,adv,tok)
+                entropy=train_pass(model,opt,qs,seq,old,adv,tok,entropy_beta=args.entropy_beta)
                 step+=1
             sync()
         if batch<=3 or batch%20==0:
-            print('batch',batch,'updates',step,'mixed',mixed,'joint',r.mean(),'answer',outcomes[:,1].mean(),'max_tokens',max(map(len,seq)),'time',time.time(),flush=True)
+            print('batch',batch,'updates',step,'mixed',mixed,'joint',r.mean(),'answer',outcomes[:,1].mean(),'max_tokens',max(map(len,seq)),'time',time.time(),'entropy',entropy,flush=True)
         if mixed and step%1000==0:
             atomic(out/f'grpo_{step:05}.pt',lambda p:torch.save(dict(step=step,batch=batch,model=model.state_dict(),optimizer=opt.state_dict()),p))
             evaluate(step,'val')
@@ -269,7 +287,8 @@ if __name__=='__main__':
     parser.add_argument('protocol',choices=['dfs_nodes','dfs_nodes_backtrack','dfs_state'])
     parser.add_argument('depth',type=int,choices=[6,12])
     parser.add_argument('out')
-    parser.add_argument('--end',type=int,choices=(10000,50000),default=10000)
+    parser.add_argument('--end',type=int,choices=(10000,20000,50000),default=10000)
+    parser.add_argument('--entropy-beta',type=float,choices=(0.,.01),default=0.)
     parser.add_argument('--resume',type=Path)
     parser.add_argument('--test-parent',action='store_true')
     main(parser.parse_args())
