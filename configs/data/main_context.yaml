@@ -1,0 +1,21 @@
+data:
+  knowledge: context_graph
+  n_nodes: 16
+  n_edges: 24
+  node_vocab: 256
+  shapes:
+    balanced: {layers: 4, width: 4}
+  splits: {train: 10000, val: 2000, test: 2000}
+  root: data/first_round_v2/context_n16_m24
+  data_seed: 0
+  graph_seeds: [0, 1, 2]
+  max_attempts: 2000
+  workers: 8
+  chunk_size: 512
+  audit_fraction: 0.02
+  min_edge_coverage: 100
+  n_walks: 5000
+  walk_lengths: [1, 2, 3, 4]
+  query_ratios: [0.2, 0.1, 0.7]
+  graph_shape: null
+  graph_seed: null

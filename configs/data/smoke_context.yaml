@@ -1,0 +1,21 @@
+data:
+  knowledge: context_graph
+  n_nodes: 16
+  n_edges: 24
+  node_vocab: 256
+  shapes:
+    balanced: {layers: 4, width: 4}
+  splits: {train: 512, val: 128, test: 128}
+  root: data/smoke_v2/context
+  data_seed: 1
+  graph_seeds: [0]
+  max_attempts: 5000
+  workers: 4
+  chunk_size: 128
+  audit_fraction: 0.25
+  min_edge_coverage: 2
+  n_walks: 64
+  walk_lengths: [1, 2, 3, 4]
+  query_ratios: [0.2, 0.1, 0.7]
+  graph_shape: null
+  graph_seed: null
