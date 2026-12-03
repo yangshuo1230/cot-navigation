@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Prepare immutable hard DAG data, wait for prior launchers, fill eight GPUs.
-
-Uses independent single-GPU trials, not eight-way DDP for a tiny model.
-Resume with the same arguments plus --resume; raw data/caches are reused.
-"""
+'__COT_PRIVATE_TEXT_00000__'
 from __future__ import annotations
 
 import argparse
@@ -56,7 +52,7 @@ def arguments(argv=None):
     p.add_argument('--wait', action=argparse.BooleanOptionalAction, default=True)
     p.add_argument('--after-pids', type=int, nargs='*', default=[])
     args = p.parse_args(argv)
-    if any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-' for c in args.run_name) or args.run_name in ('', '.', '..'):
+    if any(c not in '__COT_PRIVATE_TEXT_00001__' for c in args.run_name) or args.run_name in ('', '.', '..'):
         p.error('run-name must be a plain name')
     if min(args.context_train, args.holdout, args.variants, args.prepare_jobs, args.data_workers) < 1 or args.context_train % 2 or args.holdout % 2:
         p.error('positive sizes; dataset counts must be even')
@@ -80,9 +76,9 @@ def data_flags(kind, l, w, args):
             f'data.splits.val={args.holdout if kind == "context" else 0}',
             f'data.splits.test={args.holdout if kind == "context" else 0}',
             f'data.context_holdout_first={str(kind == "context").lower()}',
-            f'data.audit_fraction={0.05 if kind == "context" else 1.0}',
+            '__COT_PRIVATE_TEXT_00002__',
             f'data.include_one_hop_queries={str(kind == "fixed").lower()}',
-            'data.query_ratios=[0.7,0.15,0.15]']
+            '__COT_PRIVATE_TEXT_00003__']
 
 
 def shared(args):
@@ -90,13 +86,13 @@ def shared(args):
             'model.swa_records=0', 'train.trace_loss_lambda=1.0', 'protocol.cot_margin=8',
             f'protocol.trajectory_variants={args.variants}', 'runtime.device=cuda',
             'runtime.cuda_device=0', 'runtime.smoke=false', 'train.persist_outputs=true',
-            'train.model_seed=0', 'train.eval_interval=5000', 'train.save_interval=5000',
+            'train.model_seed=0', 'train.eval_interval=20000', 'train.free_eval_interval=20000', 'train.save_interval=10000',
             'train.eval_samples=128', 'train.free_gen_samples=64', 'train.keep_last=1',
             'train.max_tokens_per_microbatch=65536', 'evaluation.batch_size=16',
             'evaluation.test_samples=256', 'evaluation.trace_diagnostics=false',
-            'evaluation.final_checkpoints=[best,last]', f'tracking.mode={args.tracking}',
+            'evaluation.final_checkpoints=[last]', f'tracking.mode={args.tracking}',
             f'tracking.group={args.run_name}', 'tracking.tags=[hard_dag_v1,nonlayered]',
-            'tracking.notes=Hidden-topological multiscale DAG; distance is rank-band gap, not shortest hops. Full reference traces; no truncation.']
+            '__COT_PRIVATE_TEXT_00004__']
 
 
 def weights(main, count=6):
@@ -113,6 +109,11 @@ def build_jobs(args):
 
     def add(name, preset, steps, flags, parent=None):
         out = output / name
+        path = configs / (name.replace('/', '__') + '.yaml')
+        if args.resume and path.exists():
+            saved = load_config([path])
+            jobs.append(engine.Job(name, path, [], out, saved.train.max_steps, parent))
+            return
         cfg = load_config([ROOT / f'configs/experiments/{preset}.yaml'], shared(args) + flags + [
             f'output_dir={out}', f'train.max_steps={steps}',
             f'tracking.name={args.run_name}/{name}', f'tracking.variant={name.replace("/", "-")}'])
@@ -135,7 +136,7 @@ def build_jobs(args):
             'train.shuffle_context_edges=true', f'train.scale_roots={json.dumps(roots)}',
             'train.scale_stage_ends=[50000,100000,150000,200000]',
             f'train.scale_stage_weights={json.dumps(stage_weights)}',
-            'evaluation.selection_min_step=150000', f'evaluation.extra_sets={json.dumps(extras)}'])
+            'evaluation.selection_min_step=150000', 'evaluation.extra_sets=[]'])
     for l, w, steps in ((6, 6, 75000), (10, 10, 125000)):
         root = root_for('fixed', l, w, args)
         common = data_flags('fixed', l, w, args) + [f'train.scale_roots=[{root}]', 'train.scale_weights=[1.0]']
@@ -144,7 +145,7 @@ def build_jobs(args):
         for protocol in PROTOCOLS:
             add(f'fixed/n{l*w}/stage_b/{protocol}', 'retrain_stage_b', steps, common + [
                 f'protocol.name={protocol}', 'train.fixed_query_pool=full',
-                'train.balance_query_labels=true', 'train.one_hop_fraction=0.25',
+                'train.balance_query_labels=true', '__COT_PRIVATE_TEXT_00005__',
                 f'protocol.negative_random_path={str(protocol == "path").lower()}',
                 f'protocol.random_search_order={str(protocol not in ("direct", "path")).lower()}',
                 'evaluation.selection_metric=balanced_accuracy', 'evaluation.fixed_query_view=full'], parent)

@@ -1,9 +1,5 @@
 #!/usr/bin/env python3
-"""Single-world N32 WALK ablations, including joint training from random init.
-
-Reuses the scale N32 4x8 world, its query split, prepared trajectory variants,
-node names and 286-token vocabulary. GPUs 1-7; GPU0 is never selected.
-"""
+'__COT_PRIVATE_TEXT_00000__'
 import argparse
 import json
 from pathlib import Path
@@ -97,6 +93,7 @@ def main(argv=None):
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--arm',choices=['paired','joint_from_scratch'],default='paired',
                         help='paired: existing task-only/WALK comparison; joint: skip Stage A, train QUERY+WALK')
+    parser.add_argument('--semantic-audit',action='store_true',help='Opt in to post-training trajectory replay')
     parser.add_argument('--run-name')
     parser.add_argument('--gpus',nargs='+',type=int,default=list(range(1,8)))
     parser.add_argument('--protocols',nargs='+',choices=PROTOCOLS,default=list(PROTOCOLS))
@@ -117,7 +114,7 @@ def main(argv=None):
     args.protocols=list(dict.fromkeys(args.protocols))
     output,jobs=build_jobs(args)
     code=engine.execute(args,output,jobs,argv,script_path=Path(__file__),data_preparer=verify_cached_data)
-    if not code and not args.dry_run and not args.background:
+    if not code and not args.dry_run and not args.background and args.semantic_audit:
         audit_final_trajectories(jobs,output,args.gpus)
     return code
 

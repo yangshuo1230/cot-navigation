@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Eight paired simple-graph curriculum runs: protocol x rate x error loss.
-
-Graph data and clean trajectory caches are reused without modification.
-Prepare compact audited edits once per protocol/source, then start one trial
-per idle GPU. The training loop never parses traces or searches a graph.
-"""
+'__COT_PRIVATE_TEXT_00000__'
 from __future__ import annotations
 
 import argparse
@@ -25,10 +20,10 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT/'src'),str(ROOT/'scripts')]
 import train_first_round as engine
-from cot_navigation.config import load_config
+from cot_navigation.config import load_config, apply_training_profile
 from cot_navigation.data.shards import atomic_json
 
-OLD = ROOT/'outputs/scale_v1/launches/scale_v1_s0/context/curriculum'
+OLD = ROOT/'__COT_PRIVATE_TEXT_00001__'
 
 
 def prepare_one(task):
@@ -86,7 +81,7 @@ def build_jobs(args):
             for mask in (True,False):
                 arm = f'p{percent:02d}_'+('masked' if mask else 'full_loss')
                 name = f'context/{protocol}/{arm}'
-                cfg = yaml.safe_load(original.read_text())
+                cfg = apply_training_profile(yaml.safe_load(original.read_text()))
                 cfg['output_dir'] = str(output/name)
                 cfg['protocol'].update(enable_mistake=True,mistake_rate=percent/100,
                     mistake_mask_errors=mask,mistake_seed=0,mistake_cache_root='data/mistake_v1')
@@ -94,8 +89,10 @@ def build_jobs(args):
                 cfg['tracking'].update(mode=args.tracking,group=args.run_name,
                     name=f'{args.run_name}/{name}',variant=arm,
                     tags=['self_correction','simple_layered','context',protocol,arm],
-                    notes='Original simple-graph 4K curriculum; one erroneous candidate/visited record, MISTAKE, then canonical repair. No retry or oracle at inference.')
+                    notes='__COT_PRIVATE_TEXT_00002__')
                 path = configs/(name.replace('/','__')+'.yaml')
+                if args.resume and path.exists():
+                    cfg = yaml.safe_load(path.read_text())
                 raw = yaml.safe_dump(cfg,sort_keys=False,allow_unicode=True)
                 if path.exists() and path.read_text()!=raw:
                     raise ValueError(f'Immutable configuration changed: {path}')

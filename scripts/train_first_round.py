@@ -1,10 +1,5 @@
 #!/usr/bin/env python3
-"""Formal single-GPU experiment runner; never runs smoke or a timing job.
-
-Build/validate shared datasets once, schedule independent runs on idle GPUs,
-and initialize every fixed-graph protocol from its common knowledge model.
-Use --dry-run to inspect the plan without creating files or starting jobs.
-"""
+'__COT_PRIVATE_TEXT_00000__'
 from __future__ import annotations
 
 import argparse
@@ -137,7 +132,7 @@ def plan_record(jobs: list[Job]) -> dict:
 
 
 def check_resume_plan(previous: dict, current: dict):
-    """Only extend step counts; execution backend changes do not alter weights."""
+    """Keep model/data/objective fixed; allow step extensions and runtime policy changes."""
     old = json.loads(json.dumps(previous))
     new = json.loads(json.dumps(current))
     if set(old) != set(new):
@@ -167,6 +162,17 @@ def check_resume_plan(previous: dict, current: dict):
         a["train"].pop("max_steps"); b["train"].pop("max_steps")
         for cfg in (a, b):
             cfg["model"].pop("compile"); cfg["model"].pop("compile_mode")
+            # These knobs change execution cost/reporting, not the training
+            # examples or objective. In particular, updated presets must not
+            # prevent resuming a historical run after a throughput upgrade.
+            for key in ('eval_interval', 'free_eval_interval', 'save_interval',
+                        'log_interval', 'max_tokens_per_microbatch',
+                        'max_padding_fraction', 'compile_loss'):
+                cfg['train'].pop(key, None)
+            for key in ('free_batch_size', 'free_max_cache_mb', 'free_max_prefill_tokens',
+                        'compile_generation', 'test_samples', 'final_checkpoints',
+                        'extra_sets', 'extra_query_views', 'trace_diagnostics'):
+                cfg.get('evaluation', {}).pop(key, None)
     if old != new:
         raise ValueError("resume configuration differs; use original options or a new --run-name")
 
@@ -259,13 +265,7 @@ def progress(job, started, resumed_step=0, metrics_mtime=0):
 
 
 def initialization_only(output):
-    """Allow retrying a failed constructor, never reset a trained branch.
-
-    The trainer writes its resolved config before constructing the samplers.
-    A sampler failure can leave exactly that config and the launcher's log.
-    env/metrics/W&B/checkpoint files mean initialization progressed further;
-    those directories still require a checkpoint or explicit intervention.
-    """
+    '__COT_PRIVATE_TEXT_00001__'
     return ((output / "resolved_config.yaml").is_file()
             and all(p.is_file() and p.name in {"resolved_config.yaml", "train.log"}
                     for p in output.iterdir()))
@@ -354,12 +354,7 @@ def run_jobs(args, jobs, output, selected, env):
 
 
 def start_background(args, output, argv, script_path=None):
-    """Open the log after creating its directory, before spawning the launcher.
-
-    External shell redirection happens before this script can run. Owning the
-    redirection here makes a fresh checkout work without a manual mkdir/nohup.
-    Only the launcher is detached; it retains ownership of its training jobs.
-    """
+    '__COT_PRIVATE_TEXT_00002__'
     output.parent.mkdir(parents=True, exist_ok=True)
     log = output.parent / f"{args.run_name}.launch.log"
     child_args = [value for value in argv if value != "--background"]

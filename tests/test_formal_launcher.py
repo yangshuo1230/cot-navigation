@@ -28,7 +28,7 @@ def test_formal_plan_has_one_shared_knowledge_parent_and_active_protocols():
         cfg = entry["config"]
         assert not cfg["runtime"]["smoke"] and cfg["train"]["persist_outputs"]
         assert cfg["protocol"]["filler_tokens"] is None
-        assert cfg["train"]["eval_interval"] == 1000
+        assert cfg["train"]["eval_interval"] == 20000
     assert not output.exists()
 
 
