@@ -1,0 +1,159 @@
+--- a/src/cot_navigation/config.py
++++ b/src/cot_navigation/config.py
+@@ -187,6 +187,10 @@
+ @dataclass
+ class EvaluationConfig:
+     batch_size: int = 8
++    free_batch_size: int = 0  # 0 follows batch_size, independent of teacher forcing
++    free_max_cache_mb: int = 0  # optional bound on estimated K/V allocation
++    free_max_prefill_tokens: int = 0  # optional padded prompt-token batch limit
++    compile_generation: bool = False  # GPU opt-in; CPU retains reference eager decode
+     mistake_samples: int = 0  # held-out error-prefix diagnostics, separate from clean selection
+     seed: int = 1729
+     # 0 means the entire test split, independently of short training validation.
+@@ -277,6 +281,10 @@
+                      "MISTAKE study requires context state traces with offline scale variants")
+             _require(self.protocol.cot_margin >= 1, "MISTAKE traces require boundary-aware truncation")
+         _require(self.evaluation.mistake_samples >= 0, "mistake_samples")
++        _require(self.evaluation.free_batch_size >= 0 and self.evaluation.free_max_cache_mb >= 0
++                 and self.evaluation.free_max_prefill_tokens >= 0, "free generation batch limits")
++        _require(not self.evaluation.compile_generation or not self.model.swa_records,
++                 "compiled generation currently requires full attention, not record SWA")
+         _require(not self.evaluation.mistake_samples or self.protocol.enable_mistake,
+                  "mistake diagnostics require enable_mistake")
+         _require(math.isfinite(self.train.trace_loss_lambda) and self.train.trace_loss_lambda > 0, "trace_loss_lambda must be finite and positive")
+--- a/src/cot_navigation/training/trainer.py
++++ b/src/cot_navigation/training/trainer.py
+@@ -227,6 +227,22 @@
+     if current:
+         chunks.append(current)
+     return chunks
++
++
++def _generation_chunks(rows, batch_size: int, max_prefill_tokens: int = 0,
++                       filler_tokens: int = 0):
++    """Batch in original order using INPUT lengths only, never gold CoT lengths."""
++    current, width = [], 0
++    for row in rows:
++        proposed_width = max(width, row.prompt_len + filler_tokens)
++        if current and (len(current) >= batch_size or
++                        (max_prefill_tokens and proposed_width * (len(current) + 1) > max_prefill_tokens)):
++            yield current
++            current, width = [], 0
++        current.append(row)
++        width = max(width, row.prompt_len + filler_tokens)
++    if current:
++        yield current
+ 
+ 
+ class Trainer:
+@@ -1003,7 +1019,8 @@
+         report = (self._free(rows, record_name=f"{split}_{checkpoint_tag}") if checkpoint_tag
+                   else self._free(rows))
+         report["unique_queries"] = len(ids)
+-        report["evaluation_batch_size"] = self.cfg.evaluation.batch_size
++        report["evaluation_batch_size"] = self._free_batch_size()
++        report["teacher_forced_batch_size"] = self.cfg.evaluation.batch_size
+         report["query_view"] = query_view or self.cfg.evaluation.fixed_query_view
+         report["checkpoint_step"] = self.completed if checkpoint_step is None else checkpoint_step
+         report["training_step"] = self.completed
+@@ -1105,23 +1122,44 @@
+                                     "distance": row.meta.get("distance"), "filler_tokens": row.filler_tokens})
+         return {**accumulator.result(), "source": "teacher_forced"}
+ 
++    def _free_batch_size(self) -> int:
++        cfg = self.cfg
++        size = cfg.evaluation.free_batch_size or cfg.evaluation.batch_size
++        if cfg.evaluation.free_max_cache_mb and cfg.protocol.name not in {"direct", "filler"}:
++            element_bytes = 2 if cfg.train.precision == "bf16" and self.device.type == "cuda" else 4
++            per_row = 2 * cfg.model.layers * cfg.model.d_model * cfg.model.max_seq_len * element_bytes
++            size = min(size, max(1, int(cfg.evaluation.free_max_cache_mb * 1024**2 // per_row)))
++        return size
++
+     def _free(self, rows, *, record_name: str | None = None) -> dict:
+         accumulator = MetricAccumulator()
+         marker_queries = marker_events = marker_correct = query_count = 0
++        generation_seconds = diagnostic_seconds = 0.
++        generation_batches = 0
+         preview = []
+         predictions = None
+         if self.persist and record_name:
+             (self.out / "eval").mkdir(exist_ok=True)
+             predictions = self.out / "eval" / f"predictions_{record_name}.jsonl"
+             predictions.write_text("")
+-        iterator = iter(rows)
+-        while chunk := list(islice(iterator, self.cfg.evaluation.batch_size)):
++        generation_model = self.raw
++        if self.cfg.evaluation.compile_generation and self.device.type == "cuda":
++            if not hasattr(self, "_generation_model"):
++                self._generation_model = torch.compile(self.raw, dynamic=True, fullgraph=True)
++            generation_model = self._generation_model
++        size = self._free_batch_size()
++        for chunk in _generation_chunks(rows, size, self.cfg.evaluation.free_max_prefill_tokens,
++                                        filler_length(self.cfg) if self.cfg.protocol.name == "filler" else 0):
+             prompts = [row.tokens[:row.prompt_len] for row in chunk]
++            generation_t0 = time.perf_counter()
+             with torch.no_grad():
+-                generated = generate(self.raw, prompts, self.cfg.protocol.name, self.tok, self.cfg.train.precision,
++                generated = generate(generation_model, prompts, self.cfg.protocol.name, self.tok, self.cfg.train.precision,
+                                      filler_tokens=filler_length(self.cfg),
+                                      max_new_tokens=self.cfg.evaluation.max_new_tokens,
+                                      cot_margin=self.cfg.protocol.cot_margin)
++            generation_seconds += time.perf_counter() - generation_t0
++            generation_batches += 1
++            diagnostic_t0 = time.perf_counter()
+             for row, gen in zip(chunk, generated):
+                 if self.cfg.protocol.enable_mistake:
+                     events = gen['trace_tokens'].count(self.tok.id('<MISTAKE>'))
+@@ -1169,7 +1207,11 @@
+             (self.out / "traces").mkdir(exist_ok=True)
+             suffix = record_name or f"{self.completed:08d}"
+             (self.out / "traces" / f"free_{suffix}.txt").write_text("\n\n".join(preview) + "\n")
++            diagnostic_seconds += time.perf_counter() - diagnostic_t0
+         report = accumulator.result()
++        report.update(generation_wall_time=generation_seconds, diagnostics_wall_time=diagnostic_seconds,
++                      generation_batches=generation_batches, generation_batch_limit=size,
++                      compiled_generation=generation_model is not self.raw)
+         report["source"] = "free_generation"
+         report["filler_prefill"] = self.cfg.protocol.name == "filler"
+         if self.cfg.protocol.enable_mistake:
+--- a/src/cot_navigation/models/attention.py
++++ b/src/cot_navigation/models/attention.py
+@@ -62,8 +62,23 @@
+ 
+     def select_batch(self, indices: torch.Tensor) -> None:
+         """Remove finished sequences without changing absolute positions."""
+-        self.k = [x.index_select(0, indices) for x in self.k]
+-        self.v = [x.index_select(0, indices) for x in self.v]
++        if self.valid_length is None:
++            # External/reference callers may read the entire allocation.
++            self.k = [x.index_select(0, indices) for x in self.k]
++            self.v = [x.index_select(0, indices) for x in self.v]
++        else:
++            # Rollout supplies a CPU upper bound for initialized keys. Compact
++            # only that prefix, reusing the allocation. Future slots can stay
++            # stale: causal masking excludes them until write() overwrites them.
++            # index_select creates a temporary, so overlapping row moves and
++            # arbitrary permutations are safe before the in-place copy.
++            end = self.valid_length
++            count = indices.numel()
++            for buffers in (self.k, self.v):
++                for layer, tensor in enumerate(buffers):
++                    selected = tensor[:, :, :end].index_select(0, indices)
++                    tensor[:count, :, :end].copy_(selected)
++                    buffers[layer] = tensor[:count]
+         self.lengths = self.lengths.index_select(0, indices)
+         if hasattr(self, "record_tokens"):
+             self.record_tokens = self.record_tokens.index_select(0, indices)
+--- a/configs/train/throughput.yaml
++++ b/configs/train/throughput.yaml
+@@ -7,3 +7,9 @@
+   eval_interval: 5000
+   free_eval_interval: 10000
+   save_interval: 10000
++evaluation:
++  # Independent from teacher-forced batching. Input/cache guards retain all queries.
++  free_batch_size: 64
++  free_max_cache_mb: 8192
++  free_max_prefill_tokens: 65536
++  compile_generation: true

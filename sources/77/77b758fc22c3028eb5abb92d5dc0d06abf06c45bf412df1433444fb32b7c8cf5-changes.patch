@@ -1,0 +1,206 @@
+--- a/src/cot_navigation/config.py
++++ b/src/cot_navigation/config.py
+@@ -120,12 +120,17 @@
+     trace_loss_lambda: float = 1.0  # normalized task loss: 2*(answer+lambda*trace)/(1+lambda)
+     precision: str = "bf16"
+     eval_interval: int = 1000
++    free_eval_interval: int = 0  # 0 follows eval_interval; independent expensive rollouts
+     save_interval: int = 1000
+     log_interval: int = 10
+     microbatch_size: int = 0
+     bucket_multiple: int = 64
+     pin_memory: bool = True
+-    max_tokens_per_microbatch: int = 16384
++    max_tokens_per_microbatch: int = 65536
++    # Bound extra padding from mixing different length buckets, not the
++    # unavoidable rounding of an individual row to bucket_multiple.
++    max_padding_fraction: float = 0.30
++    compile_loss: bool = True
+     persist_outputs: bool = True
+     deterministic: bool = False
+     stage: str = "context"
+@@ -362,6 +367,9 @@
+                          and all(item >= 0 for item in self.train.scale_weights)
+                          and sum(self.train.scale_weights) > 0, "scale_weights")
+         _require(self.train.microbatch_size >= 0 and self.train.max_tokens_per_microbatch >= 0, "microbatch limits")
++        _require(self.train.free_eval_interval >= 0, "free_eval_interval must be nonnegative")
++        _require(math.isfinite(self.train.max_padding_fraction) and 0 <= self.train.max_padding_fraction <= 1,
++                 "max_padding_fraction must be in [0,1]")
+         _require(self.evaluation.batch_size >= 1 and self.evaluation.test_samples >= 0
+                  and self.evaluation.max_new_tokens >= 0, "evaluation limits")
+         if self.train.stage == "A" or (self.train.stage == "B" and self.train.walk_loss_mode != "none"):
+--- a/src/cot_navigation/training/trainer.py
++++ b/src/cot_navigation/training/trainer.py
+@@ -205,19 +205,25 @@
+     return allowed
+ 
+ 
+-def _chunk(rows: list, micro: int, max_tokens: int = 0, multiple: int = 1) -> list[list]:
++def _chunk(rows: list, micro: int, max_tokens: int = 0, multiple: int = 1,
++           max_padding_fraction: float = 1.0) -> list[list]:
+     if not rows:
+         return []
+     size = len(rows) if micro <= 0 else micro
+-    chunks, current = [], []
++    chunks, current, padded_sum = [], [], 0
+     # Reorder only inside this optimizer update. Logical query/walk exposure
+     # and their separately normalized losses remain unchanged.
+     for row in sorted(rows, key=lambda r: len(r.tokens)):
+         padded = ((len(row.tokens) + multiple - 1) // multiple) * multiple
+-        if current and (len(current) >= size or (max_tokens and padded * (len(current) + 1) > max_tokens)):
++        proposed = padded * (len(current) + 1)
++        extra_padding = (proposed - padded_sum - padded) / proposed
++        if current and (len(current) >= size or (max_tokens and proposed > max_tokens)
++                        or extra_padding > max_padding_fraction):
+             chunks.append(current)
+             current = []
++            padded_sum = 0
+         current.append(row)
++        padded_sum += padded
+     if current:
+         chunks.append(current)
+     return chunks
+@@ -296,9 +302,20 @@
+                 raise TrainError("torch.compile training path is implemented for CUDA")
+             self.model = torch.compile(self.raw, mode=cfg.model.compile_mode,
+                                        **({'dynamic': True} if cfg.protocol.trajectory_variants else {}))
++        # Fuse vocabulary NLL and the unchanged per-example masked reductions.
++        # CPU and ephemeral smoke checks retain the eager reference path.
++        self.loss_fn = combine_losses
++        if cfg.train.compile_loss and self.device.type == "cuda" and not cfg.runtime.smoke:
++            self.loss_fn = torch.compile(combine_losses, dynamic=True, fullgraph=True)
+         env = probe_environment(probe_kernels=cfg.runtime.probe_kernels and self.device.type == "cuda")
+         env["optimizer"] = self.opt_info
+         env["parameters"] = self.raw.report()
++        env["training_performance"] = {
++            "max_tokens_per_microbatch": cfg.train.max_tokens_per_microbatch,
++            "max_padding_fraction": cfg.train.max_padding_fraction,
++            "compile_loss": self.loss_fn is not combine_losses,
++            "logical_query_batch": cfg.train.effective_query_batch_size,
++        }
+         if self.persist:
+             (self.out / "env.json").write_text(json.dumps(env, indent=2, default=str) + "\n")
+         self.tracker = Tracker(cfg, self.run_id, self.parent_run_id, env, resume=resume is not None)
+@@ -635,8 +652,10 @@
+             last_metrics = metrics
+             if cfg.train.eval_interval and self.completed % cfg.train.eval_interval == 0:
+                 self._evaluate(kind="teacher_forced")
+-                if cfg.train.free_gen_samples > 0 and cfg.train.stage != "A":
+-                    self._evaluate(kind="free")
++            free_interval = cfg.train.free_eval_interval or cfg.train.eval_interval
++            if (free_interval and self.completed % free_interval == 0
++                    and cfg.train.free_gen_samples > 0 and cfg.train.stage != "A"):
++                self._evaluate(kind="free")
+             if cfg.train.save_interval and self.completed % cfg.train.save_interval == 0:
+                 self._save()
+         self._save()
+@@ -803,8 +822,10 @@
+                     global_walks = local
+                 walk_rows = [self._render_walk(i) for i in global_walks]
+             n_walk = len(walk_rows)
+-        task_chunks = _chunk(task_rows, cfg.train.microbatch_size, cfg.train.max_tokens_per_microbatch, cfg.train.bucket_multiple)
+-        walk_chunks = _chunk(walk_rows, cfg.train.microbatch_size, cfg.train.max_tokens_per_microbatch, cfg.train.bucket_multiple)
++        task_chunks = _chunk(task_rows, cfg.train.microbatch_size, cfg.train.max_tokens_per_microbatch,
++                             cfg.train.bucket_multiple, cfg.train.max_padding_fraction)
++        walk_chunks = _chunk(walk_rows, cfg.train.microbatch_size, cfg.train.max_tokens_per_microbatch,
++                             cfg.train.bucket_multiple, cfg.train.max_padding_fraction)
+         data_s = time.perf_counter() - data_t0
+         self.opt.zero_grad(set_to_none=True)
+         lr = self.schedule.set_lr()
+@@ -827,13 +848,15 @@
+             real = int(arrays["lengths"].sum())
+             real_tokens += real
+             pad_tokens += int(arrays["tokens"].size - real)
+-            batch = {k: torch.from_numpy(v) for k, v in arrays.items()}
++            # Lengths/labels/answer indices are CPU metadata, not model inputs.
++            batch = {k: torch.from_numpy(arrays[k])
++                     for k in ("tokens", "answer_mask", "trace_mask", "walk_mask")}
+             if self.device.type == "cuda" and cfg.train.pin_memory:
+                 batch = {k: v.pin_memory() for k, v in batch.items()}
+             batch = {k: v.to(self.device, non_blocking=self.device.type == "cuda") for k, v in batch.items()}
+             with torch.autocast(device_type=self.device.type, dtype=torch.bfloat16, enabled=cfg.train.precision == "bf16"):
+                 logits = self.model(batch["tokens"])
+-            parts = combine_losses(
++            parts = self.loss_fn(
+                 logits,
+                 batch["tokens"],
+                 batch["answer_mask"],
+@@ -871,7 +894,6 @@
+         if not collect_metrics:
+             return {"lr": lr}
+         metrics = _reduce_logged(parts_list, n_task, n_walk)
+-        metrics["total_loss"] = float(sum(item["backward_total"] for item in parts_list))
+         if n_task:
+             metrics["task_loss"] = (2.0 / (1.0 + cfg.train.trace_loss_lambda)) * (metrics["answer_loss"] + cfg.train.trace_loss_lambda * metrics["trace_loss"]) if "trace_loss" in metrics else metrics["answer_loss"]
+             metrics["trace_loss_lambda"] = cfg.train.trace_loss_lambda
+@@ -915,11 +937,17 @@
+         metrics["tokens_seen"] = self.tokens_seen
+         if self.device.type == "cuda":
+             metrics["gpu_mem_mb"] = torch.cuda.max_memory_allocated(self.device) / (1024 * 1024)
++            metrics["gpu_reserved_mb"] = torch.cuda.max_memory_reserved(self.device) / (1024 * 1024)
++        # Include rendering, collation, H2D, and scalar logging reductions.
++        # step_time alone historically omitted rendering and logging overhead.
++        metrics["update_time"] = time.perf_counter() - data_t0
++        metrics["end_to_end_tokens_per_s"] = real_tokens / max(metrics["update_time"], 1e-9)
+         return metrics
+ 
+     def _evaluate(self, kind: str) -> None:
+         if self.val_ids.size == 0 or self.cfg.train.stage == "A":
+             return
++        evaluation_t0 = time.perf_counter()
+         if self.scale_members:
+             self._activate(self.scale_members[int(np.argmax(self._scale_weights()))])
+         self.raw.eval()
+@@ -937,6 +965,7 @@
+             eval_dir.mkdir(exist_ok=True)
+             (eval_dir / f"{kind}_{self.completed:08d}.json").write_text(json.dumps(record, indent=2) + "\n")
+         flat = {f"{kind}/{key}": value for key, value in _flatten_numbers(packed).items()}
++        flat[f"{kind}/wall_time"] = time.perf_counter() - evaluation_t0
+         self.tracker.log(self.completed, flat)
+         if kind == 'free' and self.cfg.evaluation.mistake_samples:
+             self._evaluate_mistakes('val')
+@@ -1177,22 +1206,22 @@
+ 
+ 
+ def _reduce_logged(parts_list: list[dict], n_task: int, n_walk: int) -> dict:
+-    def pooled(field: str, mask: str):
++    if not parts_list:
++        return {}
++    # Transfer seven scalars once, rather than synchronizing three masks and
++    # three indexed means for every microbatch. No dynamic GPU indexing.
++    fields = (("answer", "has_answer"), ("trace", "has_trace"), ("walk", "has_walk"))
++    totals = []
++    for parts in parts_list:
+         values = []
+-        for parts in parts_list:
++        for field, mask in fields:
+             take = parts[mask]
+-            if int(take.sum().item()) == 0:
+-                continue
+-            values.append(parts[field][take])
+-        if not values:
+-            return None
+-        cat = torch.cat(values)
+-        return float(cat.mean().item())
+-
++            values.extend((torch.where(take, parts[field], 0.).sum(), take.sum()))
++        values.append(parts.get("backward_total", parts["answer"].new_zeros(())))
++        totals.append(torch.stack(values))
++    sums = torch.stack(totals).sum(0).detach().cpu().tolist()
++    answer, trace, walk = [sums[i] / sums[i + 1] if sums[i + 1] else None for i in (0, 2, 4)]
+     out = {}
+-    answer = pooled("answer", "has_answer")
+-    trace = pooled("trace", "has_trace")
+-    walk = pooled("walk", "has_walk")
+     total = 0.0
+     have = False
+     if answer is not None and n_task > 0:
+@@ -1207,7 +1236,7 @@
+         total += walk
+         have = True
+     if have:
+-        out["total_loss"] = total
++        out["total_loss"] = sums[6] if "backward_total" in parts_list[0] else total
+     return out
+ 
+ 

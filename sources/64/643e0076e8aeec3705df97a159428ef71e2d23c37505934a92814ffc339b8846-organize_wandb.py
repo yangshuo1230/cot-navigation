@@ -1,0 +1,139 @@
+'__COT_PRIVATE_TEXT_00000__'
+from __future__ import annotations
+
+import argparse
+import json
+from datetime import datetime, timezone
+from pathlib import Path
+
+import wandb
+from wandb_workspaces import _graphql, workspaces as ws
+from wandb_workspaces.reports import v2 as panels
+from wandb_workspaces.workspaces import internal
+
+
+TASKS = {
+    "context_navigation": ('__COT_PRIVATE_TEXT_00001__', "context_graph", None),
+    "fixed_navigation": ('__COT_PRIVATE_TEXT_00002__', "parametric_graph", "B"),
+    "fixed_knowledge": ('__COT_PRIVATE_TEXT_00003__', "parametric_graph", "A"),
+}
+TITLES = {
+    "answer_loss": '__COT_PRIVATE_TEXT_00004__',
+    "trace_loss": '__COT_PRIVATE_TEXT_00005__',
+    "walk_loss": '__COT_PRIVATE_TEXT_00006__',
+    "free/overall/answer_accuracy": '__COT_PRIVATE_TEXT_00007__',
+    "free/trace/search_complete_rate": '__COT_PRIVATE_TEXT_00008__',
+    "lr": '__COT_PRIVATE_TEXT_00009__',
+}
+
+
+def build_workspace(entity: str, project: str, group: str, task: str) -> ws.Workspace:
+    """Keep original metric names so historical runs work without backfilling."""
+    title, knowledge, stage = TASKS[task]
+    filters = [ws.Metric("group") == group,
+               ws.Config("experiment.data.knowledge") == knowledge]
+    if stage:
+        filters.append(ws.Config("experiment.train.stage") == stage)
+    metrics = (["walk_loss", "lr"] if task == "fixed_knowledge" else [
+        "answer_loss", "trace_loss", "free/overall/answer_accuracy",
+        "free/trace/search_complete_rate",
+    ])
+    if task == "fixed_navigation":
+        metrics.insert(2, "walk_loss")
+    charts = []
+    for metric in metrics:
+        # Knowledge has one common warm-up per seed, regardless of protocol.
+        grouping = {} if task == "fixed_knowledge" else {
+            "groupby": panels.Config("experiment.protocol.name"),
+            "aggregate": True, "groupby_aggfunc": "mean",
+            "groupby_rangefunc": "stddev",
+        }
+        charts.append(panels.LinePlot(
+            title=TITLES[metric], x="optimizer_step", y=[metric],
+            title_x="Optimizer step", max_runs_to_show=100,
+            smoothing_type="none", **grouping,
+        ))
+    return ws.Workspace(
+        entity=entity, project=project, name=title, auto_generate_panels=False,
+        settings=ws.WorkspaceSettings(x_axis="optimizer_step", max_runs=100),
+        runset_settings=ws.RunsetSettings(
+            filters=filters,
+            groupby=[] if task == "fixed_knowledge" else [ws.Config("experiment.protocol.name")],
+        ),
+        sections=[ws.Section(
+            name=title, panels=charts, is_open=True,
+            layout_settings=ws.SectionLayoutSettings(columns=2, rows=3),
+        )],
+    )
+
+
+def read_views(api, entity: str, project: str) -> list[dict]:
+    # Query the raw spec as well: personal workspace names end in "-w" and are
+    # __COT_PRIVATE_TEXT_00010__
+    query = '__COT_PRIVATE_TEXT_00011__'
+    result = _graphql.execute_graphql(api, query, {"entityName": entity, "name": project})
+    return [edge["node"] for edge in result["project"]["allViews"]["edges"]]
+
+
+def load_workspace(node: dict, entity: str, project: str) -> ws.Workspace:
+    return ws.Workspace._from_model(internal.View(
+        entity=entity, project=project, id=node["id"], name=node["name"],
+        display_name=node["displayName"],
+        spec=internal.WorkspaceViewspec.model_validate_json(node["spec"]),
+    ))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--entity", default="yangshuo1230-sjtu-hpc-center")
+    parser.add_argument("--project", default="cot-graph-reasoning")
+    parser.add_argument("--group", required=True, help="Training batch to display")
+    parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--replace-context-view", help="Existing internal view name to tidy as the context view")
+    parser.add_argument("--backup-dir", type=Path, default=Path("outputs/wandb_layout"))
+    args = parser.parse_args()
+    desired = {task: build_workspace(args.entity, args.project, args.group, task) for task in TASKS}
+    # Validate SDK serialization before any network mutation.
+    for task, workspace in desired.items():
+        workspace._to_model()
+        print(f"{task}: {sum(len(s.panels) for s in workspace.sections)} charts; batch={args.group}")
+    if not args.apply:
+        print("Preview only. Pass --apply to save; no run or training job is created.")
+        return
+    api = wandb.Api(timeout=30)
+    before = read_views(api, args.entity, args.project)
+    if args.replace_context_view and not any(n["name"] == args.replace_context_view for n in before):
+        raise ValueError("Requested context view was not found; no views changed")
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    args.backup_dir.mkdir(parents=True, exist_ok=True)
+    (args.backup_dir / f"{stamp}.before.json").write_text(
+        json.dumps(before, ensure_ascii=False, indent=2), encoding="utf-8")
+    receipts = {}
+    for task, workspace in desired.items():
+        matches = [n for n in before if n["displayName"] == workspace.name]
+        if task == "context_navigation" and args.replace_context_view:
+            matches = [n for n in before if n["name"] == args.replace_context_view]
+        if len(matches) > 1:
+            raise ValueError(f"Duplicate view names: {workspace.name}")
+        if matches:
+            old = load_workspace(matches[0], args.entity, args.project)
+            workspace._internal_name = old._internal_name
+            workspace._internal_id = old._internal_id
+            workspace._internal_runset_id = old._internal_runset_id
+        workspace.save()
+        receipts[task] = {"url": workspace.url, "name": workspace._internal_name,
+                          "panels": sum(len(s.panels) for s in workspace.sections)}
+    # Verify saved cloud specifications, not just the in-memory objects.
+    after = {n["name"]: n for n in read_views(api, args.entity, args.project)}
+    for task, receipt in receipts.items():
+        saved = load_workspace(after[receipt["name"]], args.entity, args.project)
+        assert saved.auto_generate_panels is False
+        assert sum(len(s.panels) for s in saved.sections) == receipt["panels"]
+        assert saved.runset_settings.filters == ws.Workspace._from_model(desired[task]._to_model()).runset_settings.filters
+    (args.backup_dir / f"{stamp}.after.json").write_text(
+        json.dumps(receipts, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(json.dumps(receipts, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

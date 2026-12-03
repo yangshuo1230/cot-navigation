@@ -1,0 +1,262 @@
+--- a/src/cot_navigation/config.py
++++ b/src/cot_navigation/config.py
+@@ -7,6 +7,7 @@
+ from __future__ import annotations
+ 
+ import copy
++import math
+ from dataclasses import dataclass, field, fields, is_dataclass
+ from pathlib import Path
+ from typing import Any, Mapping
+@@ -80,6 +81,8 @@
+     compile: bool = False
+     compile_mode: str = "default"
+     rope_base: float = 10000.0
++    swa_records: int = 0  # 0: full causal; otherwise completed records retained
++    swa_backend: str = "flex"  # flex (compiled GPU kernel) | sdpa (reference)
+ 
+ 
+ @dataclass
+@@ -106,6 +109,7 @@
+     betas: tuple[float, float] = (0.9, 0.99)
+     weight_decay: float = 0.01
+     grad_clip: float = 1.0
++    trace_loss_lambda: float = 1.0  # normalized task loss: 2*(answer+lambda*trace)/(1+lambda)
+     precision: str = "bf16"
+     eval_interval: int = 1000
+     save_interval: int = 1000
+@@ -243,6 +247,11 @@
+         _require(not self.protocol.negative_random_path or self.protocol.name == "path", "negative_random_path requires path")
+         _require(not self.protocol.random_search_order or self.protocol.name in {"dfs_state", "dfs_nodes", "bfs_state", "bfs_nodes"}, "random_search_order requires a search protocol")
+         _require(0 <= self.protocol.cot_margin < self.model.max_seq_len, "cot_margin")
++        _require(math.isfinite(self.train.trace_loss_lambda) and self.train.trace_loss_lambda > 0, "trace_loss_lambda must be finite and positive")
++        _require(self.model.swa_records >= 0, "swa_records must be nonnegative")
++        _require(self.model.swa_backend in {"flex", "sdpa"}, "swa_backend")
++        _require(not self.model.swa_records or self.protocol.name in {"dfs_state", "bfs_state"}, "record SWA requires DFS/BFS state protocol")
++        _require(not self.model.swa_records or not self.model.compile, "record SWA compiles its attention kernel separately; set model.compile=false")
+         _require(self.model.ffn in {"standard", "shared_dense"}, "model.ffn")
+         if self.model.ffn not in {"standard", "shared_dense"}:
+             raise ConfigError("unsupported ffn")
+--- a/src/cot_navigation/models/attention.py
++++ b/src/cot_navigation/models/attention.py
+@@ -87,6 +87,7 @@
+         layer_idx: int = 0,
+         cache_mode: str | None = None,
+         return_attn: bool = False,
++        record_keep=None,
+     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+         batch, length, _ = x.shape
+         qkv = self.qkv(x).view(batch, length, 3, self.n_heads, self.head_dim)
+@@ -95,7 +96,17 @@
+         k = apply_rope(k.transpose(1, 2), positions, self.rope_base)
+         v = v.transpose(1, 2)
+         weights = None
+-        if cache is not None and cache_mode == "decode":
++        if record_keep is not None:
++            if cache is not None:
++                cache.write(layer_idx, k, v, positions)
++            if cache is not None and cache_mode == "decode":
++                k, v = cache.k[layer_idx], cache.v[layer_idx]
++            if isinstance(record_keep, torch.Tensor):
++                out, weights = self._attend(q, k, v, record_keep, force_math=return_attn or self.attn_impl == "math")
++            else:
++                from cot_navigation.models.record_attention import compiled_flex
++                out = compiled_flex(q, k, v, block_mask=record_keep)
++        elif cache is not None and cache_mode == "decode":
+             cache.write(layer_idx, k, v, positions)
+             k_all = cache.k[layer_idx]
+             v_all = cache.v[layer_idx]
+--- a/src/cot_navigation/models/transformer.py
++++ b/src/cot_navigation/models/transformer.py
+@@ -13,6 +13,7 @@
+ 
+ from cot_navigation.models.attention import CausalSelfAttention, KVCache
+ from cot_navigation.models.ffn import build_ffn
++from cot_navigation.models.record_attention import record_mask
+ 
+ 
+ class Block(nn.Module):
+@@ -24,7 +25,7 @@
+         self.ffn = ffn
+         self.drop = nn.Dropout(dropout)
+ 
+-    def forward(self, x, positions, cache=None, layer_idx=0, cache_mode=None, return_attn=False, capture=None):
++    def forward(self, x, positions, cache=None, layer_idx=0, cache_mode=None, return_attn=False, capture=None, record_keep=None):
+         delta, weights = self.attn(
+             self.norm1(x),
+             positions,
+@@ -32,6 +33,7 @@
+             layer_idx=layer_idx,
+             cache_mode=cache_mode,
+             return_attn=return_attn,
++            record_keep=record_keep,
+         )
+         x = x + self.drop(delta)
+         x = x + self.drop(self.ffn(self.norm2(x)))
+@@ -54,6 +56,8 @@
+         dropout: float = 0.0,
+         rope_base: float = 10000.0,
+         pad_id: int = 0,
++        swa_records: int = 0,
++        swa_backend: str = "flex",
+     ):
+         super().__init__()
+         self.vocab = vocab
+@@ -65,6 +69,8 @@
+         self.ffn_kind = ffn
+         self.attn_impl = attn_impl
+         self.pad_id = pad_id
++        self.swa_records = swa_records
++        self.swa_backend = swa_backend
+         self.embed = nn.Embedding(vocab, d_model, padding_idx=pad_id)
+         self.blocks = nn.ModuleList()
+         shared = build_ffn(ffn, d_model, d_ff) if ffn == "shared_dense" else None
+@@ -96,6 +102,25 @@
+     ) -> torch.Tensor | tuple[torch.Tensor, list]:
+         if positions is None:
+             positions = torch.arange(tokens.shape[1], device=tokens.device).unsqueeze(0).expand(tokens.shape[0], -1)
++        keep = None
++        if self.swa_records:
++            history = tokens
++            if cache is not None:
++                if getattr(cache, "record_tokens", None) is None:
++                    cache.record_tokens = torch.zeros(tokens.shape[0], self.max_seq_len, dtype=tokens.dtype, device=tokens.device)
++                rows = torch.arange(tokens.shape[0], device=tokens.device)[:, None]
++                cache.record_tokens[rows, positions] = tokens
++                history = cache.record_tokens if cache_mode == "decode" else tokens
++            # Torch 2.6's verified fused path uses AMP and aligned blocks.
++            # Arbitrary-length generation prefills, FP32 and decode use the
++            # equivalent SDPA/reference mask rather than unsupported kernels.
++            use_flex = (
++                self.swa_backend == "flex" and tokens.is_cuda
++                and torch.is_autocast_enabled() and tokens.shape[1] % 128 == 0
++                and cache_mode != "decode" and not return_attn
++                and self.attn_impl != "math"
++            )
++            keep = record_mask(history, positions, self.swa_records, use_flex=use_flex)
+         x = self.embed(tokens)
+         weights = []
+         for index, block in enumerate(self.blocks):
+@@ -107,6 +132,7 @@
+                 cache_mode=cache_mode,
+                 return_attn=return_attn,
+                 capture=capture,
++                record_keep=keep,
+             )
+             if return_attn:
+                 weights.append(layer_w)
+@@ -133,6 +159,8 @@
+             "heads": self.n_heads,
+             "projection_flops_per_token": proj,
+             "attn_impl": self.attn_impl,
++            "swa_records": self.swa_records,
++            "swa_backend": self.swa_backend,
+         }
+ 
+ 
+@@ -149,4 +177,6 @@
+         dropout=cfg.dropout,
+         rope_base=cfg.rope_base,
+         pad_id=pad_id,
++        swa_records=cfg.swa_records,
++        swa_backend=cfg.swa_backend,
+     )
+--- a/src/cot_navigation/training/loss.py
++++ b/src/cot_navigation/training/loss.py
+@@ -6,7 +6,8 @@
+ before the per-example mean, so a longer microbatch does not change an
+ example's weight.
+ 
+-Path/DFS task loss is ``answer CE + mean(trace CE)`` for that example.
++Path/DFS task loss is ``2*(answer CE + lambda*mean(trace CE))/(1+lambda)``.
++The default lambda=1 exactly retains the original per-example objective.
+ Direct/filler task loss is the answer CE only. Walk loss is the mean CE of
+ transition nodes. The logical-batch reduction divides by the number of task
+ queries and the number of walks separately.
+@@ -42,13 +43,17 @@
+     n_task: int,
+     n_walk: int,
+     walk_weight=1.0,
++    trace_lambda: float = 1.0,
+ ) -> dict[str, torch.Tensor]:
+     nll = token_nll(logits, tokens)
+     answer, has_answer = masked_mean(nll, answer_mask)
+     trace, has_trace = masked_mean(nll, trace_mask)
+     walk, has_walk = masked_mean(nll, walk_mask)
+     zeros = torch.zeros_like(answer)
+-    task = torch.where(has_answer, answer + torch.where(has_trace, trace, zeros), zeros)
++    # No-trace protocols keep their original answer objective. Scaling the
++    # coefficients to sum to two preserves the lambda=1 baseline exactly.
++    weighted = (2.0 / (1.0 + trace_lambda)) * (answer + trace_lambda * trace)
++    task = torch.where(has_answer, torch.where(has_trace, weighted, answer), zeros)
+     walk_term = torch.where(has_walk, walk, zeros)
+     total = None
+     if n_task > 0:
+--- a/src/cot_navigation/training/trainer.py
++++ b/src/cot_navigation/training/trainer.py
+@@ -123,6 +123,9 @@
+         "graph_seed": cfg.data.graph_seed,
+         "max_steps": cfg.train.max_steps,
+         "rope_base": cfg.model.rope_base,
++        "swa_records": cfg.model.swa_records,
++        "swa_backend": cfg.model.swa_backend,
++        "trace_loss_lambda": cfg.train.trace_loss_lambda,
+         "dropout": cfg.model.dropout,
+         "activation": cfg.model.activation,
+         "position_encoding": cfg.model.position_encoding,
+@@ -169,7 +172,7 @@
+                          "trace_diagnostics": True, "scale_roots": [], "scale_weights": [],
+                          "scale_stage_ends": [], "scale_stage_weights": [],
+                          "scale_walk_weights": [], "world_roots": [], "trajectory_variants": 0,
+-                         "selection_min_step": 0, "extra_sets": [], "task_only": False, "skip_knowledge_stage": False}.items():
++                         "selection_min_step": 0, "extra_sets": [], "task_only": False, "skip_knowledge_stage": False, "swa_records": 0, "swa_backend": "flex", "trace_loss_lambda": 1.0}.items():
+         saved.setdefault(key, default)
+     if saved.get("checkpoint_version") != current["checkpoint_version"]:
+         raise TrainError("legacy checkpoint is incompatible with this data/path sampling version; start a new run")
+@@ -525,6 +528,9 @@
+             if blob["arch"].get(key) != self.snapshot[key]:
+                 raise TrainError(f"checkpoint mismatch on {key}")
+ 
++        if blob["arch"].get("stage") != "A" and blob["arch"].get("swa_records", 0) != self.cfg.model.swa_records:
++            raise TrainError("checkpoint record-attention window mismatch")
++
+     def _load_initial_payload(self, blob: dict, source: str) -> None:
+         self._compatible_model(blob)
+         if self.cfg.train.stage != "B" or blob["arch"].get("stage") != "A":
+@@ -793,10 +799,11 @@
+                 n_task=n_task,
+                 n_walk=n_walk,
+                 walk_weight=walk_weight,
++                trace_lambda=cfg.train.trace_loss_lambda,
+             )
+             parts["total_loss"].backward()
+             if balancing:
+-                task_value += (parts["answer"].detach().sum() + parts["trace"].detach().sum()) / max(n_task, 1)
++                task_value += (2.0 / (1.0 + cfg.train.trace_loss_lambda)) * (parts["answer"].detach().sum() + cfg.train.trace_loss_lambda * parts["trace"].detach().sum()) / max(n_task, 1)
+                 walk_value += parts["walk"].detach().sum() / max(n_walk, 1)
+             if collect_metrics:
+                 saved = {k: parts[k].detach() for k in ("answer", "trace", "walk", "has_answer", "has_trace", "has_walk")}
+@@ -823,7 +830,10 @@
+         metrics = _reduce_logged(parts_list, n_task, n_walk)
+         metrics["total_loss"] = float(sum(item["backward_total"] for item in parts_list))
+         if n_task:
+-            metrics["task_loss"] = metrics["answer_loss"] + metrics.get("trace_loss", 0.0)
++            metrics["task_loss"] = (2.0 / (1.0 + cfg.train.trace_loss_lambda)) * (metrics["answer_loss"] + cfg.train.trace_loss_lambda * metrics["trace_loss"]) if "trace_loss" in metrics else metrics["answer_loss"]
++            metrics["trace_loss_lambda"] = cfg.train.trace_loss_lambda
++            metrics["weighted_answer_loss"] = metrics["answer_loss"] * (2.0 / (1.0 + cfg.train.trace_loss_lambda)) if "trace_loss" in metrics else metrics["answer_loss"]
++            metrics["weighted_trace_loss"] = metrics.get("trace_loss", 0.0) * (2.0 * cfg.train.trace_loss_lambda / (1.0 + cfg.train.trace_loss_lambda))
+             if self.scale_members:
+                 distances = np.asarray([row.meta.get("distance", -1) for row in task_rows])
+                 metrics["scale_stage"] = int(np.searchsorted(self.cfg.train.scale_stage_ends, self.completed, side="right")) + 1 if self.cfg.train.scale_stage_ends else 1
+--- a/scripts/train_first_round.py
++++ b/scripts/train_first_round.py
+@@ -149,7 +149,8 @@
+         # configs; normalize only these known additions before comparison.
+         additions = {
+             "protocol": {"negative_random_path": False, "random_search_order": False},
+-            "train": {"shuffle_context_edges": False, "query_hops": "all",
++            "model": {"swa_records": 0, "swa_backend": "flex"},
++            "train": {"trace_loss_lambda": 1.0, "shuffle_context_edges": False, "query_hops": "all",
+                       "curriculum_stage_steps": [], "walk_loss_mode": "fixed",
+                       "walk_loss_weight": 1.0, "walk_balance_decay": 0.98,
+                       "task_only": False, "skip_knowledge_stage": False},

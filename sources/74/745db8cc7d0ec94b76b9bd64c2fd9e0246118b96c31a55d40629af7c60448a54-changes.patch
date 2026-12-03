@@ -1,0 +1,1665 @@
+--- a/configs/experiments/main_context_optimized.yaml
++++ b/configs/experiments/main_context_optimized.yaml
+@@ -8,4 +8,4 @@
+ evaluation:
+   batch_size: 8
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+--- a/configs/experiments/retrain_context.yaml
++++ b/configs/experiments/retrain_context.yaml
+@@ -7,13 +7,14 @@
+   context_holdout_first: true
+ train:
+   max_steps: 50000
+-  eval_interval: 5000
+-  save_interval: 5000
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
+   eval_samples: 256
+   free_gen_samples: 256
+ evaluation:
+   batch_size: 16
+-  test_samples: 0
+-  final_checkpoints: [best, last]
++  test_samples: 256
++  final_checkpoints: [last]
+ tracking:
+   tags: [retrain_v3, data_coverage]
+--- a/configs/experiments/retrain_stage_b.yaml
++++ b/configs/experiments/retrain_stage_b.yaml
+@@ -6,8 +6,9 @@
+   include_one_hop_queries: true
+ train:
+   max_steps: 50000
+-  eval_interval: 5000
+-  save_interval: 5000
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
+   eval_samples: 0  # entire held-out val pool, not just its downsample
+   free_gen_samples: 256  # exceeds these worlds' full val sizes
+   fixed_query_pool: full
+@@ -17,7 +18,7 @@
+   batch_size: 16
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+-  test_samples: 0
+-  final_checkpoints: [best, last]
++  test_samples: 256
++  final_checkpoints: [last]
+ tracking:
+   tags: [retrain_v3, one_hop, query_coverage]
+--- a/configs/experiments/task_only_n32_v1/bfs_nodes.yaml
++++ b/configs/experiments/task_only_n32_v1/bfs_nodes.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -146,12 +147,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/bfs_state.yaml
++++ b/configs/experiments/task_only_n32_v1/bfs_state.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -146,12 +147,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/control_bfs_nodes.yaml
++++ b/configs/experiments/task_only_n32_v1/control_bfs_nodes.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -145,12 +146,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/control_bfs_state.yaml
++++ b/configs/experiments/task_only_n32_v1/control_bfs_state.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -145,12 +146,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/control_dfs_nodes.yaml
++++ b/configs/experiments/task_only_n32_v1/control_dfs_nodes.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -145,12 +146,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/control_dfs_state.yaml
++++ b/configs/experiments/task_only_n32_v1/control_dfs_state.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -145,12 +146,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/control_direct.yaml
++++ b/configs/experiments/task_only_n32_v1/control_direct.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -145,12 +146,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/control_path.yaml
++++ b/configs/experiments/task_only_n32_v1/control_path.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -145,12 +146,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/dfs_nodes.yaml
++++ b/configs/experiments/task_only_n32_v1/dfs_nodes.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -146,12 +147,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/dfs_state.yaml
++++ b/configs/experiments/task_only_n32_v1/dfs_state.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -146,12 +147,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/direct.yaml
++++ b/configs/experiments/task_only_n32_v1/direct.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -146,12 +147,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/joint_bfs_nodes.yaml
++++ b/configs/experiments/task_only_n32_v1/joint_bfs_nodes.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -148,12 +149,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/joint_bfs_state.yaml
++++ b/configs/experiments/task_only_n32_v1/joint_bfs_state.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -148,12 +149,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/joint_dfs_nodes.yaml
++++ b/configs/experiments/task_only_n32_v1/joint_dfs_nodes.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -148,12 +149,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/joint_dfs_state.yaml
++++ b/configs/experiments/task_only_n32_v1/joint_dfs_state.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -148,12 +149,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/joint_direct.yaml
++++ b/configs/experiments/task_only_n32_v1/joint_direct.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -148,12 +149,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/joint_path.yaml
++++ b/configs/experiments/task_only_n32_v1/joint_path.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -148,12 +149,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/experiments/task_only_n32_v1/knowledge.yaml
++++ b/configs/experiments/task_only_n32_v1/knowledge.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: A
+@@ -146,7 +147,7 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+--- a/configs/experiments/task_only_n32_v1/path.yaml
++++ b/configs/experiments/task_only_n32_v1/path.yaml
+@@ -72,13 +72,14 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 5000
+-  save_interval: 5000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+-  max_tokens_per_microbatch: 16384
++  max_tokens_per_microbatch: 65536
+   persist_outputs: true
+   deterministic: false
+   stage: B
+@@ -146,12 +147,11 @@
+ evaluation:
+   batch_size: 16
+   seed: 1729
+-  test_samples: 0
++  test_samples: 256
+   max_new_tokens: 0
+   fixed_query_view: full
+   selection_metric: balanced_accuracy
+   final_checkpoints:
+-  - best
+   - last
+   extra_sets: []
+   selection_min_step: 0
+--- a/configs/train/main.yaml
++++ b/configs/train/main.yaml
+@@ -9,9 +9,10 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 1000
+-  save_interval: 1000
+-  log_interval: 10
++  eval_interval: 20000
++  free_eval_interval: 20000
++  save_interval: 10000
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+--- a/configs/train/pilot.yaml
++++ b/configs/train/pilot.yaml
+@@ -9,9 +9,10 @@
+   weight_decay: 0.01
+   grad_clip: 1.0
+   precision: bf16
+-  eval_interval: 1000
++  eval_interval: 20000
++  free_eval_interval: 20000
+   save_interval: 500
+-  log_interval: 10
++  log_interval: 100
+   microbatch_size: 0
+   bucket_multiple: 64
+   pin_memory: true
+--- a/configs/train/throughput.yaml
++++ b/configs/train/throughput.yaml
+@@ -1,15 +1,19 @@
+-# Overlay after the experiment config. Logical batch and objective unchanged.
++# Shared defaults for new trials; explicit later YAML/CLI values still win.
+ train:
+   max_tokens_per_microbatch: 65536
+   max_padding_fraction: 0.30
+   compile_loss: true
+   log_interval: 100
+-  eval_interval: 5000
+-  free_eval_interval: 10000
++  eval_interval: 20000
++  free_eval_interval: 20000
+   save_interval: 10000
+ evaluation:
+-  # Independent from teacher-forced batching. Input/cache guards retain all queries.
+   free_batch_size: 64
+   free_max_cache_mb: 8192
+   free_max_prefill_tokens: 65536
+   compile_generation: true
++  test_samples: 256
++  final_checkpoints: [last]
++  extra_sets: []
++  extra_query_views: false
++  trace_diagnostics: false
+--- a/docs/TRAINING_THROUGHPUT.md
++++ b/docs/TRAINING_THROUGHPUT.md
+@@ -1,7 +1,7 @@
+ __COT_EVIDENCE_000000__
+ 
+ __COT_EVIDENCE_000001__
+-__COT_EVIDENCE_000002__
++__COT_EVIDENCE_000003__
+ 
+ __COT_EVIDENCE_000004__
+ 
+@@ -26,7 +26,7 @@
+ __COT_EVIDENCE_000005__
+ __COT_EVIDENCE_000006__
+ __COT_EVIDENCE_000007__
+-__COT_EVIDENCE_000008__
++__COT_EVIDENCE_000009__
+ 
+ __COT_EVIDENCE_000010__
+ __COT_EVIDENCE_000011__
+@@ -49,7 +49,7 @@
+ __COT_EVIDENCE_000012__
+ __COT_EVIDENCE_000013__
+ 
+-__COT_EVIDENCE_000014__
++__COT_EVIDENCE_000015__
+ __COT_EVIDENCE_000016__
+ 
+ __COT_EVIDENCE_000017__
+--- a/docs/VALIDATION_THROUGHPUT.md
++++ b/docs/VALIDATION_THROUGHPUT.md
+@@ -1,7 +1,7 @@
+ __COT_EVIDENCE_000018__
+ 
+ __COT_EVIDENCE_000019__
+-__COT_EVIDENCE_000020__
++__COT_EVIDENCE_000021__
+ 
+ __COT_EVIDENCE_000022__
+ 
+@@ -21,7 +21,7 @@
+ __COT_EVIDENCE_000023__
+ __COT_EVIDENCE_000024__
+ __COT_EVIDENCE_000025__
+-__COT_EVIDENCE_000026__
++__COT_EVIDENCE_000027__
+ __COT_EVIDENCE_000028__
+ 
+ __COT_EVIDENCE_000029__
+@@ -59,7 +59,7 @@
+ __COT_EVIDENCE_000030__
+ __COT_EVIDENCE_000031__
+ 
+-__COT_EVIDENCE_000032__
++__COT_EVIDENCE_000033__
+ 
+ __COT_EVIDENCE_000034__
+ 
+--- a/scripts/block_query_control.py
++++ b/scripts/block_query_control.py
+@@ -162,6 +162,8 @@
+         def _evaluate_final_checkpoints(self):
+             import torch
+             super()._evaluate_final_checkpoints()
++            if not self.cfg.evaluation.extra_query_views:
++                return
+             try:
+                 for tag in self.cfg.evaluation.final_checkpoints:
+                     blob=torch.load(self.out/'checkpoints'/('latest.pt' if tag=='last' else 'best.pt'),map_location='cpu',weights_only=False)
+@@ -178,7 +180,7 @@
+ def prepare(output,protocols=PROTOCOLS):
+     import yaml
+     import numpy as np
+-    from cot_navigation.config import load_config
++    from cot_navigation.config import load_config, apply_training_profile
+     from cot_navigation.data.dataset import ParametricWorld
+     from cot_navigation.data.scale_prepared import ScalePreparedRows
+     from cot_navigation.protocols.tokenizer import Tokenizer
+@@ -199,14 +201,14 @@
+             if arm=='within_only':assert np.all(a['s_topo'][selected]//50==a['t_topo'][selected]//50)
+         state=sampler.state_dict();expected=sampler.next();sampler.load_state_dict(state);assert sampler.next()==expected
+     for protocol in protocols:
+-        template=yaml.safe_load((ROOT/PREVIOUS/'configs'/f'short3_{protocol}.yaml').read_text())
++        template=apply_training_profile(yaml.safe_load((ROOT/PREVIOUS/'configs'/f'short3_{protocol}.yaml').read_text()))
+         exposures={}
+         for arm in ARMS:
+             name=task_name(arm,protocol)
+             c=copy.deepcopy(template);c['output_dir']=str(output/name)
+             c['tracking'].update(name=f'block_n100_s0/{name}',group='block_n100_s0',variant=arm,
+                 tags=['query_block_holdout','n100',protocol,arm],notes='Full WALK; two 5-layer blocks; matched per-gap/label/direction counts; validation within blocks only')
+-            c['evaluation'].update(test_samples=10000)
++            c['evaluation'].update(test_samples=256)
+             cfgpath=output/'configs'/(name.replace('/','_')+'.yaml')
+             if cfgpath.exists():assert yaml.safe_load(cfgpath.read_text())==c
+             else:cfgpath.write_text(yaml.safe_dump(c,sort_keys=False))
+@@ -261,7 +263,7 @@
+     args=parser.parse_args();os.chdir(ROOT)
+     output=ROOT/'outputs/block_query_v1/launches/block_n100_s0';output.mkdir(parents=True,exist_ok=True)
+     if args.run_one:
+-        from cot_navigation.config import load_config
++        from cot_navigation.config import load_config, apply_training_profile
+         policy=json.loads((output/'query_policy.json').read_text())
+         cfg=load_config([output/'configs'/(args.run_one.replace('/','_')+'.yaml')])
+         latest=Path(cfg.output_dir)/'checkpoints/latest.pt'
+--- a/scripts/scale.py
++++ b/scripts/scale.py
+@@ -96,6 +96,9 @@
+         "tracking.tags",
+     }
+     owned |= {'train.world_roots', 'train.scale_walk_weights', 'protocol.trajectory_variants', 'runtime.cuda_device'}
++    owned -= {'train.eval_interval', 'train.free_eval_interval', 'train.save_interval',
++              'train.eval_samples', 'train.free_gen_samples', 'evaluation.test_samples',
++              'evaluation.trace_diagnostics', 'evaluation.extra_sets'}
+     for item in args.set:
+         if "=" not in item or item.split("=", 1)[0] in owned or item.split("=", 1)[0].startswith("data.shapes."):
+             parser.error(f"runner owns this option or invalid override: {item}")
+@@ -237,19 +240,19 @@
+ def build_jobs(args, root=ROOT):
+     output = Path(args.output_root)
+     output = (output if output.is_absolute() else root / output) / args.run_name
+-    shared = args.set + [f'model.compile={str(args.compile).lower()}',
++    shared = [f'model.compile={str(args.compile).lower()}',
+         f'tracking.mode={args.tracking}', f'train.model_seed={args.model_seed}',
+         'runtime.device=cuda', 'runtime.cuda_device=0', 'runtime.smoke=false',
+         'train.persist_outputs=true', 'protocol.cot_margin=8',
+         f'protocol.trajectory_variants={args.variants}', 'evaluation.trace_diagnostics=false',
+-        'evaluation.test_samples=256', 'train.eval_interval=5000', 'train.save_interval=5000',
++        'evaluation.test_samples=256', 'train.eval_interval=20000', 'train.free_eval_interval=20000', 'train.save_interval=10000',
+         'train.eval_samples=128', 'train.free_gen_samples=16',
+         f'tracking.group={json.dumps(args.run_name)}', 'tracking.tags=["scale_v1"]']
+     jobs = []
+ 
+     def add(name, preset, steps, extra, parent=None):
+         out = output / name
+-        overrides = shared + extra + [f'train.max_steps={steps}',
++        overrides = shared + extra + args.set + [f'train.max_steps={steps}',
+             f'output_dir={json.dumps(str(out))}', f'tracking.name={json.dumps(args.run_name + "/" + name)}']
+         path = root / 'configs/experiments' / f'{preset}.yaml'
+         cfg = load_config([path], overrides)
+@@ -266,7 +269,7 @@
+             roots = roots_for(args, setting, shapes)
+             weights = mix_weights(len(roots), len(roots)-1)
+             mixture = [f'train.scale_roots={json.dumps(roots)}',
+-                       f'evaluation.extra_sets={json.dumps(extra_sets(setting, size, args))}']
++                       'evaluation.extra_sets=[]']
+             if curriculum:
+                 ends = [50000, 100000, 150000, 200000]
+                 mixture += [f'train.scale_stage_ends={json.dumps(ends)}',
+@@ -313,7 +316,7 @@
+             add(f'fixed/knowledge_transfer/stage_b/{protocol}', 'retrain_stage_b', static_steps(10),
+                 geometry + worlds + [f'train.scale_weights={_json_weights(query_weights)}',
+                 f'train.scale_walk_weights={_json_weights(knowledge)}',
+-                f'evaluation.extra_sets={json.dumps(extra_sets("fixed", 10, args, transfer=True))}',
++                'evaluation.extra_sets=[]',
+                 'train.fixed_query_pool=full', 'train.balance_query_labels=true', 'train.one_hop_fraction=0.25',
+                 f'protocol.name={protocol}', f'tracking.variant=knowledge-transfer-{protocol}', *flags], parent)
+     return output, jobs
+--- a/scripts/short_hop_control.py
++++ b/scripts/short_hop_control.py
+@@ -144,6 +144,8 @@
+             return out
+         def _evaluate_final_checkpoints(self):
+             super()._evaluate_final_checkpoints()
++            if not self.cfg.evaluation.extra_query_views:
++                return
+             # Reverse negatives are separate diagnostics, not checkpoint selection.
+             a=self.world.queries;ids=self.world.indices('test','full')
+             latest=torch.load(self.out/'checkpoints/latest.pt',map_location='cpu',weights_only=False)
+@@ -169,15 +171,15 @@
+     for arm in ['knowledge','short3','all_hops']:
+         for protocol in (['direct'] if arm=='knowledge' else args.protocols):
+             name=arm if arm=='knowledge' else arm+'/'+protocol
+-            c=yaml.safe_load((old/protocol/'resolved_config.yaml').read_text())
++            c=apply_training_profile(yaml.safe_load((old/protocol/'resolved_config.yaml').read_text()))
+             c['output_dir']=str(output/name);c['data']['root']=str(DATA)
+             t=c['train'];t.update(stage='A' if arm=='knowledge' else 'B',max_steps=1000 if arm=='knowledge' else args.steps,
+                 scale_roots=[str(DATA)],scale_weights=[1.0],scale_stage_ends=[],scale_stage_weights=[],scale_walk_weights=[],
+-                world_roots=[str(DATA/'main-seed0')],free_gen_samples=128,eval_samples=128,eval_interval=5000,save_interval=5000,
++                world_roots=[str(DATA/'main-seed0')],free_gen_samples=128,eval_samples=128,eval_interval=20000,free_eval_interval=20000,save_interval=10000,
+                 walk_batch_size=64 if arm=='knowledge' else 16)
+             c['tracking'].update(mode=args.tracking,name=f'{args.run_name}/{name}',group=args.run_name,variant=arm,
+                 tags=['fixed_short3','n100','matched_single_world',arm],notes='Forward query restriction only; reverse negatives 12.5%; CoT/WALK depth not restricted')
+-            c['evaluation'].update(extra_sets=[],final_checkpoints=[] if arm=='knowledge' else ['best','last'],test_samples=256,trace_diagnostics=False)
++            c['evaluation'].update(extra_sets=[],final_checkpoints=[] if arm=='knowledge' else ['last'],test_samples=256,trace_diagnostics=False)
+             if arm=='knowledge':c['protocol'].update(name='direct',negative_random_path=False,random_search_order=False,trajectory_variants=0)
+             f=configs/(name.replace('/','_')+'.yaml');f.write_text(yaml.safe_dump(c,sort_keys=False))
+             jobs.append({'name':name,'config':str(f),'steps':t['max_steps']})
+@@ -191,7 +193,7 @@
+ 
+ def prepare(output,args,jobs):
+     import numpy as np
+-    from cot_navigation.config import load_config
++    from cot_navigation.config import load_config, apply_training_profile
+     from cot_navigation.data.dataset import ParametricWorld
+     from cot_navigation.protocols.tokenizer import Tokenizer
+     from cot_navigation.data.scale_prepared import prepare_variants
+@@ -230,7 +232,7 @@
+     if not args.run_name.replace('_','').replace('-','').isalnum():parser.error('plain run name required')
+     output=ROOT/'outputs/fixed_short3_v1/launches'/args.run_name;output.mkdir(parents=True,exist_ok=True)
+     if args.run_one:
+-        from cot_navigation.config import load_config
++        from cot_navigation.config import load_config, apply_training_profile
+         cfg=load_config([output/'configs'/(args.run_one.replace('/','_')+'.yaml')])
+         checkpoint=Path(cfg.output_dir)/'checkpoints/latest.pt'
+         trainer=trainer_type()(cfg,resume=str(checkpoint) if args.resume and checkpoint.exists() else None,
+--- a/scripts/task_only_n32.py
++++ b/scripts/task_only_n32.py
+@@ -97,6 +97,7 @@
+     parser=argparse.ArgumentParser(description=__doc__)
+     parser.add_argument('--arm',choices=['paired','joint_from_scratch'],default='paired',
+                         help='paired: existing task-only/WALK comparison; joint: skip Stage A, train QUERY+WALK')
++    parser.add_argument('--semantic-audit',action='store_true',help='Opt in to post-training trajectory replay')
+     parser.add_argument('--run-name')
+     parser.add_argument('--gpus',nargs='+',type=int,default=list(range(1,8)))
+     parser.add_argument('--protocols',nargs='+',choices=PROTOCOLS,default=list(PROTOCOLS))
+@@ -117,7 +118,7 @@
+     args.protocols=list(dict.fromkeys(args.protocols))
+     output,jobs=build_jobs(args)
+     code=engine.execute(args,output,jobs,argv,script_path=Path(__file__),data_preparer=verify_cached_data)
+-    if not code and not args.dry_run and not args.background:
++    if not code and not args.dry_run and not args.background and args.semantic_audit:
+         audit_final_trajectories(jobs,output,args.gpus)
+     return code
+ 
+--- a/scripts/train_curriculum_loss_swa.py
++++ b/scripts/train_curriculum_loss_swa.py
+@@ -15,7 +15,7 @@
+ ROOT=Path(__file__).resolve().parents[1]
+ sys.path[:0]=[str(ROOT/'src'),str(ROOT/'scripts')]
+ import train_first_round as engine
+-from cot_navigation.config import load_config
++from cot_navigation.config import load_config, apply_training_profile
+ 
+ ARMS={'full_l1':(1,0),'full_l4':(4,0),'full_l16':(16,0),'swa1_l1':(1,1),'swa2_l1':(1,2)}
+ OLD=ROOT/'outputs/scale_v1/launches/scale_v1_s0'
+@@ -53,18 +53,22 @@
+             original=OLD/rel/protocol/'resolved_config.yaml'
+             for arm in args.arms:
+                 lam,window=ARMS[arm]
+-                cfg=yaml.safe_load(original.read_text())
++                cfg=apply_training_profile(yaml.safe_load(original.read_text()))
+                 name=f'{setting}/{protocol}/{arm}'
+                 cfg['output_dir']=str(out/name)
+                 cfg['train']['trace_loss_lambda']=float(lam)
+                 cfg['model']['swa_records']=window
+                 cfg['model']['swa_backend']=args.swa_backend
+-                if window:cfg['model']['compile']=False
++                if window:
++                    cfg['model']['compile']=False
++                    cfg['evaluation']['compile_generation']=False
+                 cfg['tracking'].update(mode=args.tracking,group=args.run_name,
+                     name=f'{args.run_name}/{name}',variant=arm,
+                     tags=['curriculum_loss_swa',setting,protocol,arm],
+                     notes='Normalized task loss; record SWA preserves input and absolute RoPE.')
+                 path=generated/(name.replace('/','__')+'.yaml')
++                if args.resume and path.exists():
++                    cfg = yaml.safe_load(path.read_text())
+                 text=yaml.safe_dump(cfg,sort_keys=False)
+                 if path.exists() and path.read_text()!=text:
+                     raise ValueError(f'Immutable generated configuration differs: {path}; use a new run name')
+--- a/scripts/train_dual_attention.py
++++ b/scripts/train_dual_attention.py
+@@ -33,12 +33,21 @@
+     p.add_argument('--run-name', default='dual_attention_v1_s0_' + datetime.now().strftime('%Y%m%d_%H%M'))
+     p.add_argument('--output-root', default='outputs/dual_attention_v1/launches')
+     p.add_argument('--gpus', type=int, nargs='+', default=list(range(8)))
++    p.add_argument('--set', action='append', default=[], metavar='KEY=VALUE',
++                   help='Typed config override for new trials; resume uses saved settings')
+     p.add_argument('--tracking', choices=('online', 'offline', 'disabled'), default='online')
+     p.add_argument('--background', action='store_true')
+     p.add_argument('--resume', action='store_true')
+     p.add_argument('--dry-run', action='store_true')
+     p.add_argument('--wait', action=argparse.BooleanOptionalAction, default=True)
+     args = p.parse_args(argv)
++    owned = {'output_dir', 'model.architecture', 'model.heads', 'model.attention_order',
++             'model.graph_attention', 'model.graph_max_tokens', 'tracking.group', 'tracking.name'}
++    for item in args.set:
++        if '=' not in item or item.split('=', 1)[0] in owned:
++            p.error(f'runner owns this option or invalid override: {item}')
++    if args.resume and args.set:
++        p.error('--resume preserves saved configs; use a new run name for overrides')
+     if args.run_name in ('', '.', '..') or any(c not in 'abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.-' for c in args.run_name):
+         p.error('run-name must be a plain name')
+     if len(args.gpus) != len(set(args.gpus)):
+@@ -56,6 +65,11 @@
+         for order in ('parallel', 'serial'):
+             for graph in ('causal', 'bidirectional'):
+                 name = f'{protocol}/{order}/{graph}'
++                path = configs / (name.replace('/', '__') + '.yaml')
++                if args.resume and path.exists():
++                    saved = load_config([path])
++                    jobs.append(engine.Job(name, path, [], output / name, saved.train.max_steps))
++                    continue
+                 cfg = load_config([reference, ROOT / 'configs/train/throughput.yaml'], [
+                     f'output_dir={output / name}', 'model.architecture=dual', 'model.heads=2',
+                     f'model.attention_order={order}', f'model.graph_attention={graph}',
+@@ -63,11 +77,11 @@
+                     'train.max_steps=140000', 'train.scale_stage_ends=[40000,70000,100000,140000]',
+                     'evaluation.selection_min_step=100000',
+                     'evaluation.save_trace_tokens=true',
+-                    # Keep full best/last and all scale/shape tests; only rollout throughput changes.
++                    # Default to last/main; add best or extra sets explicitly for follow-up studies.
+                     f'tracking.mode={args.tracking}', f'tracking.group={args.run_name}',
+                     f'tracking.name={args.run_name}/{name}', f'tracking.variant=dual-{order}-{graph}',
+                     f'tracking.tags=[dual_attention_v1,hard_dag_v1,{protocol},{order},{graph}]',
+-                    'tracking.notes=Two 64-dimensional branches; fixed graph+QUERY memory; causal CoT history; matched parameters across eight cells; 140k shared curriculum.'])
++                    'tracking.notes=Two 64-dimensional branches; fixed graph+QUERY memory; causal CoT history; matched parameters across eight cells; 140k shared curriculum.'] + args.set)
+                 path = configs / (name.replace('/', '__') + '.yaml')
+                 raw = yaml.safe_dump(to_plain(cfg), sort_keys=False)
+                 if path.exists() and path.read_text() != raw and (output / 'launch_plan.json').exists():
+--- a/scripts/train_first_round.py
++++ b/scripts/train_first_round.py
+@@ -137,7 +137,7 @@
+ 
+ 
+ def check_resume_plan(previous: dict, current: dict):
+-    """Only extend step counts; execution backend changes do not alter weights."""
++    """Keep model/data/objective fixed; allow step extensions and runtime policy changes."""
+     old = json.loads(json.dumps(previous))
+     new = json.loads(json.dumps(current))
+     if set(old) != set(new):
+@@ -167,6 +167,17 @@
+         a["train"].pop("max_steps"); b["train"].pop("max_steps")
+         for cfg in (a, b):
+             cfg["model"].pop("compile"); cfg["model"].pop("compile_mode")
++            # These knobs change execution cost/reporting, not the training
++            # examples or objective. In particular, updated presets must not
++            # prevent resuming a historical run after a throughput upgrade.
++            for key in ('eval_interval', 'free_eval_interval', 'save_interval',
++                        'log_interval', 'max_tokens_per_microbatch',
++                        'max_padding_fraction', 'compile_loss'):
++                cfg['train'].pop(key, None)
++            for key in ('free_batch_size', 'free_max_cache_mb', 'free_max_prefill_tokens',
++                        'compile_generation', 'test_samples', 'final_checkpoints',
++                        'extra_sets', 'extra_query_views', 'trace_diagnostics'):
++                cfg.get('evaluation', {}).pop(key, None)
+     if old != new:
+         raise ValueError("resume configuration differs; use original options or a new --run-name")
+ 
+--- a/scripts/train_hard_dag.py
++++ b/scripts/train_hard_dag.py
+@@ -90,11 +90,11 @@
+             'model.swa_records=0', 'train.trace_loss_lambda=1.0', 'protocol.cot_margin=8',
+             f'protocol.trajectory_variants={args.variants}', 'runtime.device=cuda',
+             'runtime.cuda_device=0', 'runtime.smoke=false', 'train.persist_outputs=true',
+-            'train.model_seed=0', 'train.eval_interval=5000', 'train.save_interval=5000',
++            'train.model_seed=0', 'train.eval_interval=20000', 'train.free_eval_interval=20000', 'train.save_interval=10000',
+             'train.eval_samples=128', 'train.free_gen_samples=64', 'train.keep_last=1',
+             'train.max_tokens_per_microbatch=65536', 'evaluation.batch_size=16',
+             'evaluation.test_samples=256', 'evaluation.trace_diagnostics=false',
+-            'evaluation.final_checkpoints=[best,last]', f'tracking.mode={args.tracking}',
++            'evaluation.final_checkpoints=[last]', f'tracking.mode={args.tracking}',
+             f'tracking.group={args.run_name}', 'tracking.tags=[hard_dag_v1,nonlayered]',
+             'tracking.notes=Hidden-topological multiscale DAG; distance is rank-band gap, not shortest hops. Full reference traces; no truncation.']
+ 
+@@ -113,6 +113,11 @@
+ 
+     def add(name, preset, steps, flags, parent=None):
+         out = output / name
++        path = configs / (name.replace('/', '__') + '.yaml')
++        if args.resume and path.exists():
++            saved = load_config([path])
++            jobs.append(engine.Job(name, path, [], out, saved.train.max_steps, parent))
++            return
+         cfg = load_config([ROOT / f'configs/experiments/{preset}.yaml'], shared(args) + flags + [
+             f'output_dir={out}', f'train.max_steps={steps}',
+             f'tracking.name={args.run_name}/{name}', f'tracking.variant={name.replace("/", "-")}'])
+@@ -135,7 +140,7 @@
+             'train.shuffle_context_edges=true', f'train.scale_roots={json.dumps(roots)}',
+             'train.scale_stage_ends=[50000,100000,150000,200000]',
+             f'train.scale_stage_weights={json.dumps(stage_weights)}',
+-            'evaluation.selection_min_step=150000', f'evaluation.extra_sets={json.dumps(extras)}'])
++            'evaluation.selection_min_step=150000', 'evaluation.extra_sets=[]'])
+     for l, w, steps in ((6, 6, 75000), (10, 10, 125000)):
+         root = root_for('fixed', l, w, args)
+         common = data_flags('fixed', l, w, args) + [f'train.scale_roots=[{root}]', 'train.scale_weights=[1.0]']
+--- a/scripts/train_natural_correction.py
++++ b/scripts/train_natural_correction.py
+@@ -16,7 +16,7 @@
+ ROOT=Path(__file__).resolve().parents[1]
+ sys.path[:0]=[str(ROOT/'src'),str(ROOT/'scripts')]
+ import train_first_round as engine
+-from cot_navigation.config import load_config
++from cot_navigation.config import load_config, apply_training_profile
+ from cot_navigation.data.shards import atomic_json
+ 
+ OLD=ROOT/'outputs/scale_v1/launches/scale_v1_s0/context/curriculum'
+@@ -76,7 +76,7 @@
+         for percent in (30,50):
+             for weight in (1,16):
+                 name=f'context/{protocol}/p{percent}_l{weight}'
+-                cfg=yaml.safe_load(original.read_text())
++                cfg=apply_training_profile(yaml.safe_load(original.read_text()))
+                 cfg['output_dir']=str(output/name)
+                 cfg['protocol'].update(enable_mistake=True,mistake_source='natural',
+                     mistake_rate=percent/100,mistake_mask_errors=False,mistake_seed=0,
+@@ -89,6 +89,8 @@
+                     tags=['natural_correction','simple_layered',protocol,f'p{percent}',f'lambda{weight}'],
+                     notes='Observed greedy candidate fields from frozen clean donors on disjoint train/val/test graphs. Full loss, up to four observed errors per episode, original 4K curriculum.')
+                 path=generated/(name.replace('/','__')+'.yaml')
++                if args.resume and path.exists():
++                    cfg = yaml.safe_load(path.read_text())
+                 text=yaml.safe_dump(cfg,sort_keys=False,allow_unicode=True)
+                 if path.exists() and path.read_text()!=text:raise ValueError(f'immutable config changed: {path}')
+                 path.write_text(text);load_config([path])
+--- a/scripts/train_parallel_controls.py
++++ b/scripts/train_parallel_controls.py
+@@ -13,6 +13,7 @@
+ import subprocess
+ import sys
+ import time
++import yaml
+ 
+ ROOT=Path(__file__).resolve().parents[1]
+ SHORT=ROOT/'outputs/fixed_short3_v1/launches/short3_n100_s0'
+@@ -48,7 +49,12 @@
+     views=['','-reverse_short','-reverse_long'] if item['suite']=='short' else [
+         '', '-within_short','-cross_short','-cross_long','-cross_unwitnessed_yes',
+         '-reverse_cross','-cross_short_role_covered','-cross_unwitnessed_role_covered_yes']
+-    return all((root/'eval'/f'free_test_{tag}{view}.json').exists() for tag in ['best','last'] for view in views)
++    cfg = yaml.safe_load((root/'resolved_config.yaml').read_text())
++    evaluation = cfg.get('evaluation', {})
++    if not evaluation.get('extra_query_views', True):
++        views = ['']
++    tags = evaluation.get('final_checkpoints', ['best', 'last'])
++    return all((root/'eval'/f'free_test_{tag}{view}.json').exists() for tag in tags for view in views)
+ 
+ 
+ def main():
+--- a/scripts/train_self_correction.py
++++ b/scripts/train_self_correction.py
+@@ -25,7 +25,7 @@
+ ROOT = Path(__file__).resolve().parents[1]
+ sys.path[:0] = [str(ROOT/'src'),str(ROOT/'scripts')]
+ import train_first_round as engine
+-from cot_navigation.config import load_config
++from cot_navigation.config import load_config, apply_training_profile
+ from cot_navigation.data.shards import atomic_json
+ 
+ OLD = ROOT/'outputs/scale_v1/launches/scale_v1_s0/context/curriculum'
+@@ -86,7 +86,7 @@
+             for mask in (True,False):
+                 arm = f'p{percent:02d}_'+('masked' if mask else 'full_loss')
+                 name = f'context/{protocol}/{arm}'
+-                cfg = yaml.safe_load(original.read_text())
++                cfg = apply_training_profile(yaml.safe_load(original.read_text()))
+                 cfg['output_dir'] = str(output/name)
+                 cfg['protocol'].update(enable_mistake=True,mistake_rate=percent/100,
+                     mistake_mask_errors=mask,mistake_seed=0,mistake_cache_root='data/mistake_v1')
+@@ -96,6 +96,8 @@
+                     tags=['self_correction','simple_layered','context',protocol,arm],
+                     notes='Original simple-graph 4K curriculum; one erroneous candidate/visited record, MISTAKE, then canonical repair. No retry or oracle at inference.')
+                 path = configs/(name.replace('/','__')+'.yaml')
++                if args.resume and path.exists():
++                    cfg = yaml.safe_load(path.read_text())
+                 raw = yaml.safe_dump(cfg,sort_keys=False,allow_unicode=True)
+                 if path.exists() and path.read_text()!=raw:
+                     raise ValueError(f'Immutable configuration changed: {path}')
+--- a/src/cot_navigation/config.py
++++ b/src/cot_navigation/config.py
+@@ -123,10 +123,10 @@
+     grad_clip: float = 1.0
+     trace_loss_lambda: float = 1.0  # normalized task loss: 2*(answer+lambda*trace)/(1+lambda)
+     precision: str = "bf16"
+-    eval_interval: int = 1000
++    eval_interval: int = 20000
+     free_eval_interval: int = 0  # 0 follows eval_interval; independent expensive rollouts
+-    save_interval: int = 1000
+-    log_interval: int = 10
++    save_interval: int = 10000
++    log_interval: int = 100
+     microbatch_size: int = 0
+     bucket_multiple: int = 64
+     pin_memory: bool = True
+@@ -191,25 +191,26 @@
+ @dataclass
+ class EvaluationConfig:
+     batch_size: int = 8
+-    free_batch_size: int = 0  # 0 follows batch_size, independent of teacher forcing
+-    free_max_cache_mb: int = 0  # optional bound on estimated K/V allocation
+-    free_max_prefill_tokens: int = 0  # optional padded prompt-token batch limit
+-    compile_generation: bool = False  # GPU opt-in; CPU retains reference eager decode
++    free_batch_size: int = 64  # 0 follows batch_size, independent of teacher forcing
++    free_max_cache_mb: int = 8192  # optional bound on estimated K/V allocation
++    free_max_prefill_tokens: int = 65536  # optional padded prompt-token batch limit
++    compile_generation: bool | None = None  # auto: CUDA full attention; CPU/SWA use reference
+     mistake_samples: int = 0  # held-out error-prefix diagnostics, separate from clean selection
+     seed: int = 1729
+     # 0 means the entire test split, independently of short training validation.
+-    test_samples: int = 0
++    test_samples: int = 256
+     # 0 uses remaining context. This is a loop guard, not a search budget:
+     # hitting it is a failure and never triggers an oracle/forced answer.
+     max_new_tokens: int = 0
+     fixed_query_view: str = "balanced"  # balanced | full; affects val/test only
+     selection_metric: str = "answer_accuracy"
+-    final_checkpoints: tuple[str, ...] = ()  # optional full test after training
++    final_checkpoints: tuple[str, ...] = ("last",)  # optional full test after training
+     # name=path entries. Context path is a dataset root; fixed path is a world dir.
+     extra_sets: tuple[str, ...] = ()
++    extra_query_views: bool = False  # opt-in specialized short-hop/block holdout views
+     selection_min_step: int = 0  # free-gen val before this step cannot select best
+     save_trace_tokens: bool = False  # retain free rollouts for semantic search audits
+-    trace_diagnostics: bool = True  # field-level DFS/BFS comparison during free eval
++    trace_diagnostics: bool = False  # field-level DFS/BFS comparison during free eval
+ 
+ 
+ @dataclass
+@@ -224,6 +225,8 @@
+     evaluation: EvaluationConfig = field(default_factory=EvaluationConfig)
+ 
+     def validate(self) -> None:
++        if self.evaluation.compile_generation is None:
++            self.evaluation.compile_generation = not bool(self.model.swa_records)
+         # Smoke is an ephemeral check, never a saved run, even with CLI overrides.
+         if self.runtime.smoke:
+             self.train.persist_outputs = False
+@@ -467,10 +470,33 @@
+     return longest
+ 
+ 
++def apply_training_profile(raw: Mapping[str, Any]) -> dict:
++    """Apply current defaults when creating a NEW trial from a historical config.
++
++    Saved/resolved run configurations are never rewritten by the loader.
++    Explicit experiment/CLI overrides should be applied after this function.
++    """
++    profile = Path(__file__).resolve().parents[2] / "configs/train/throughput.yaml"
++    out = deep_merge(raw, _load_yaml_tree(profile))
++    if out.get("train", {}).get("stage") == "A":
++        out["evaluation"]["final_checkpoints"] = []
++    if out.get("model", {}).get("swa_records", 0):
++        out["evaluation"]["compile_generation"] = False
++        out["model"]["compile"] = False
++    return out
++
++
+ def load_config(paths: list[str | Path], overrides: list[str] | None = None) -> AppConfig:
+     raw: dict[str, Any] = {}
+     for path in paths:
+-        raw = deep_merge(raw, _load_yaml_tree(Path(path)))
++        source = _load_yaml_tree(Path(path))
++        if Path(path).name == 'resolved_config.yaml':
++            # Older saved runs predate opt-in diagnostics. Preserve their
++            # behavior without changing immutable files; a later overlay wins.
++            evaluation = source.setdefault('evaluation', {})
++            evaluation.setdefault('trace_diagnostics', True)
++            evaluation.setdefault('extra_query_views', True)
++        raw = deep_merge(raw, source)
+     # Materialize typed defaults so valid optional settings are CLI-overridable
+     # even when an experiment YAML does not repeat every default field.
+     raw = to_plain(_app_from_dict(raw))
+--- a/src/cot_navigation/models/attention.py
++++ b/src/cot_navigation/models/attention.py
+@@ -136,7 +136,8 @@
+             cache.write(layer_idx, k, v, positions)
+             # Never shorten the allocated cache: STOP may rewind individual
+             # rows. Only skip unread future keys in this attention operation.
+-            end = cache.valid_length
++            valid = cache.max_len if cache.valid_length is None else cache.valid_length
++            end = min(cache.max_len, ((valid + 7) // 8) * 8)
+             k_all = cache.k[layer_idx][:, :, :end]
+             v_all = cache.v[layer_idx][:, :, :end]
+             key_index = torch.arange(k_all.shape[2], device=x.device)
+--- a/src/cot_navigation/training/trainer.py
++++ b/src/cot_navigation/training/trainer.py
+@@ -10,6 +10,7 @@
+ from __future__ import annotations
+ 
+ import json
++import shutil
+ import math
+ import random
+ import time
+@@ -208,6 +209,9 @@
+                 allowed.append(f"max_steps {value} -> {current['max_steps']}")
+             continue
+         if current[key] != value:
++            if key in {'trace_diagnostics', 'extra_sets'}:
++                allowed.append(f"evaluation {key} updated")
++                continue
+             raise TrainError(f"resume mismatch on {key}: checkpoint={value} config={current[key]}")
+     return allowed
+ 
+@@ -1120,6 +1124,40 @@
+             (self.store, self.world, self.prepared_tasks, self.prepared_walks,
+              self._active_member, self.render_cache) = saved
+ 
++    def _reuse_final_reports(self, source: str, target: str, step: int) -> bool:
++        """Alias completed reports; both tags use the same weights/data/settings."""
++        suffixes = [''] + ['-' + spec.split('=', 1)[0]
++                           for spec in self.cfg.evaluation.extra_sets]
++        eval_dir = self.out / 'eval'
++        if not self.persist or not all((eval_dir / f'free_test_{source}{x}.json').exists()
++                                       for x in suffixes):
++            return False
++        for suffix in suffixes:
++            a, b = source + suffix, target + suffix
++            report = json.loads((eval_dir / f'free_test_{a}.json').read_text())
++            report.update(checkpoint_tag=b, checkpoint_step=step,
++                          training_step=self.completed, reused_from_checkpoint_tag=a)
++            for key in ('generation_wall_time', 'diagnostics_wall_time'):
++                if key in report:
++                    report['reused_' + key] = report[key]
++                    report[key] = 0.0
++            (eval_dir / f'free_test_{b}.json').write_text(json.dumps(report, indent=2) + '\n')
++            for directory, pattern in [('eval', 'predictions_test_{}.jsonl'),
++                                       ('traces', 'free_test_{}.txt')]:
++                original = self.out / directory / pattern.format(a)
++                if original.exists():
++                    shutil.copyfile(original, self.out / directory / pattern.format(b))
++            self.tracker.log(self.completed, {f'test/{b}/{k}': v
++                                             for k, v in _flatten_numbers(report).items()})
++        original = eval_dir / f'correction_test_{source}.json'
++        if original.exists():
++            report = json.loads(original.read_text())
++            report.update(reused_from_checkpoint_tag=source, step=self.completed)
++            (eval_dir / f'correction_test_{target}.json').write_text(json.dumps(report, indent=2) + '\n')
++            self.tracker.log(self.completed, {f'correction/{target}/{k}': v
++                                             for k, v in _flatten_numbers(report).items()})
++        return True
++
+     def _evaluate_final_checkpoints(self):
+         """Select on val, test once, and retain last weights and optimizer state.
+ 
+@@ -1129,17 +1167,28 @@
+         tags = tuple(dict.fromkeys(self.cfg.evaluation.final_checkpoints))
+         if self.scale_members:
+             self._activate(self._primary_member())
++        evaluated = {}
+         try:
+             for tag in tags:
+                 path = self.out / "checkpoints" / ("latest.pt" if tag == "last" else "best.pt")
+                 if not path.exists():
+                     raise TrainError(f"missing {tag} checkpoint for final evaluation; enable free validation/save")
+                 blob = load_checkpoint(path, map_location="cpu")
++                step = int(blob["step"])
++                digest = hashlib.sha256()
++                for name, value in sorted(blob["model"].items()):
++                    tensor = value.detach().cpu().contiguous()
++                    digest.update(str((name, tensor.dtype, tuple(tensor.shape))).encode())
++                    digest.update(tensor.reshape(-1).view(torch.uint8).numpy().tobytes())
++                fingerprint = digest.hexdigest()
++                source = evaluated.get(fingerprint)
++                if source is not None and self._reuse_final_reports(source, tag, step):
++                    continue
+                 self.raw.load_state_dict(blob["model"])
+-                step = int(blob["step"])
+                 self.evaluate_split("test", checkpoint_tag=tag, checkpoint_step=step)
+                 for spec in self.cfg.evaluation.extra_sets:
+                     self._evaluate_extra(tag, step, spec)
++                evaluated[fingerprint] = tag
+         finally:
+             latest = load_checkpoint(self.out / "checkpoints/latest.pt", map_location="cpu")
+             self.raw.load_state_dict(latest["model"])
+--- a/tests/test_dual_attention.py
++++ b/tests/test_dual_attention.py
+@@ -98,7 +98,7 @@
+     t = object.__new__(Trainer)
+     t.raw = model()
+     t.device = torch.device('cpu')
+-    t.cfg = SimpleNamespace(evaluation=EvaluationConfig(save_trace_tokens=True, trace_diagnostics=False),
++    t.cfg = SimpleNamespace(evaluation=EvaluationConfig(save_trace_tokens=True, trace_diagnostics=False, free_max_cache_mb=0),
+         protocol=ProtocolConfig(name='dfs_state'), train=TrainConfig(precision='fp32'),
+         data=SimpleNamespace(n_nodes=16))
+     t.out, t.persist, t.completed, t.tok = tmp_path, True, 100, Tokenizer(16)
+--- a/tests/test_final_evaluation_reuse.py
++++ b/tests/test_final_evaluation_reuse.py
+@@ -0,0 +1,45 @@
++"""Final reports may be reused only for exactly identical weights."""
++import json
++from types import SimpleNamespace
++
++import pytest
++import torch
++from cot_navigation.training.trainer import Trainer
++
++
++@pytest.mark.parametrize('same_weights', [True, False])
++def test_final_checkpoint_reuse_checks_weights_and_preserves_reports(tmp_path, same_weights):
++    t = object.__new__(Trainer)
++    t.raw = torch.nn.Linear(2, 2)
++    best = {k: v.clone() for k, v in t.raw.state_dict().items()}
++    last = {k: v.clone() + (0 if same_weights else 1) for k, v in best.items()}
++    (tmp_path / 'checkpoints').mkdir()
++    (tmp_path / 'eval').mkdir()
++    for filename, weights in [('best.pt', best), ('latest.pt', last)]:
++        # Equal steps alone do not establish equal weights.
++        torch.save({'model': weights, 'step': 20000}, tmp_path / 'checkpoints' / filename)
++    t.out, t.persist, t.completed, t.scale_members = tmp_path, True, 20000, []
++    t.cfg = SimpleNamespace(evaluation=SimpleNamespace(
++        final_checkpoints=('best', 'last'), extra_sets=('wide=ignored',)))
++    t.tracker = SimpleNamespace(log=lambda *a, **kw: None)
++    calls = []
++    def evaluate(split, *, checkpoint_tag, checkpoint_step):
++        calls.append(checkpoint_tag)
++        report = dict(checkpoint_tag=checkpoint_tag, checkpoint_step=checkpoint_step,
++                      training_step=20000, generation_wall_time=2., diagnostics_wall_time=.5,
++                      overall={'answer_accuracy': .75})
++        (tmp_path / 'eval' / f'free_test_{checkpoint_tag}.json').write_text(json.dumps(report))
++        (tmp_path / 'eval' / f'predictions_test_{checkpoint_tag}.jsonl').write_text('{"query_id": 3}\n')
++    t.evaluate_split = evaluate
++    t._evaluate_extra = lambda tag, step, spec: evaluate('test', checkpoint_tag=tag+'-wide', checkpoint_step=step)
++    t._evaluate_final_checkpoints()
++    assert calls == (['best', 'best-wide'] if same_weights else ['best', 'best-wide', 'last', 'last-wide'])
++    for suffix in ['', '-wide']:
++        report = json.loads((tmp_path / 'eval' / f'free_test_last{suffix}.json').read_text())
++        assert report['checkpoint_tag'] == 'last' + suffix
++        assert report['overall']['answer_accuracy'] == .75
++        assert ('reused_from_checkpoint_tag' in report) == same_weights
++        assert report['generation_wall_time'] == (0. if same_weights else 2.)
++        assert (tmp_path / 'eval' / f'predictions_test_last{suffix}.jsonl').read_text() == '{"query_id": 3}\n'
++    for key, value in t.raw.state_dict().items():
++        torch.testing.assert_close(value, last[key], atol=0, rtol=0)
+--- a/tests/test_formal_launcher.py
++++ b/tests/test_formal_launcher.py
+@@ -28,7 +28,7 @@
+         cfg = entry["config"]
+         assert not cfg["runtime"]["smoke"] and cfg["train"]["persist_outputs"]
+         assert cfg["protocol"]["filler_tokens"] is None
+-        assert cfg["train"]["eval_interval"] == 1000
++        assert cfg["train"]["eval_interval"] == 20000
+     assert not output.exists()
+ 
+ 
+--- a/tests/test_prepared.py
++++ b/tests/test_prepared.py
+@@ -4,6 +4,7 @@
+ 
+ import numpy as np
+ import pytest
++import torch
+ 
+ from cot_navigation.config import filler_length, load_config
+ from cot_navigation.data.dataset import ContextStore, ParametricWorld, collate_examples
+@@ -123,6 +124,8 @@
+     trainer = Trainer.__new__(Trainer)
+     trainer.cfg = deepcopy(cfg)
+     trainer.cfg.protocol.name = "dfs_state"
++    trainer.cfg.evaluation.trace_diagnostics = True
++    trainer.device = torch.device("cpu")
+     trainer.tok = Tokenizer(cfg.data.node_vocab)
+     trainer.store = source if isinstance(source, ContextStore) else None
+     trainer.world = source if isinstance(source, ParametricWorld) else None
+--- a/tests/test_regressions.py
++++ b/tests/test_regressions.py
+@@ -46,7 +46,7 @@
+                           microbatch_size=2, precision="fp32", eval_interval=0,
+                           log_interval=1, bucket_multiple=8, warmup_steps=1),
+         runtime=RuntimeConfig(device="cpu", fused_adamw="disabled"),
+-        evaluation=EvaluationConfig(batch_size=2),
++        evaluation=EvaluationConfig(batch_size=2, free_batch_size=2, test_samples=0, trace_diagnostics=True),
+     )
+     cfg.validate()
+     return cfg
+--- a/tests/test_resume_validation.py
++++ b/tests/test_resume_validation.py
+@@ -12,7 +12,7 @@
+ def test_resume_finishes_missing_validation_without_repeating_updates(tmp_path, free_complete):
+     t = object.__new__(Trainer)
+     t.cfg = SimpleNamespace(train=TrainConfig(max_steps=1, eval_interval=1,
+-        free_eval_interval=1, save_interval=1), evaluation=EvaluationConfig())
++        free_eval_interval=1, save_interval=1), evaluation=EvaluationConfig(final_checkpoints=()))
+     t.raw, t.completed, t._resuming, t.persist, t.out = torch.nn.Linear(1, 1), 1, True, True, tmp_path
+     (tmp_path / 'eval').mkdir()
+     (tmp_path / 'eval/teacher_forced_00000001.json').write_text(json.dumps({'step': 1}))
+--- a/tests/test_retrain_data.py
++++ b/tests/test_retrain_data.py
+@@ -210,7 +210,7 @@
+         if cfg.train.stage == "B":
+             assert cfg.train.fixed_query_pool == "full" and cfg.train.one_hop_fraction == .25
+         if cfg.train.stage != "A":
+-            assert cfg.evaluation.final_checkpoints == ("best", "last")
++            assert cfg.evaluation.final_checkpoints == ("last",)
+     monkeypatch.setattr(m.engine, "idle_gpus", lambda: [{"index": 0, "idle": True}])
+     assert m.main(["--run-name", "unit", "--dry-run", "--background", "--output-root", str(tmp_path / "absent")]) == 0
+     assert not output.parent.exists()
+--- a/tests/test_train.py
++++ b/tests/test_train.py
+@@ -48,6 +48,7 @@
+   tie_embeddings: true
+   attn_impl: math
+   compile: false
++evaluation: {{final_checkpoints: []}}
+ protocol: {{name: direct}}
+ train:
+   max_steps: {steps}
+--- a/tests/test_validation_throughput.py
++++ b/tests/test_validation_throughput.py
+@@ -79,3 +79,31 @@
+     actual=generate(compiled,prompts,'dfs_state',tok,'fp32',cot_margin=8)
+     assert actual==reference
+ 
++
++@pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA compiled generation')
++def test_isolated_compiled_standard_decode_survives_long_history_and_rewind():
++    from cot_navigation.models.compiled_inference import CompiledInference
++    torch.manual_seed(27)
++    raw = TransformerLM(40, 2, 1, 16, 32, 512, attn_impl='sdpa').cuda().eval()
++    compiled = CompiledInference(raw)
++    # Long autoregressive growth formerly specialized on every history length.
++    # Include unequal batch sizes and STOP-style rewind, with stale future K/V.
++    with torch.no_grad():
++        for batch, length in [(3, 7), (2, 11), (1, 19)]:
++            prompt = torch.randint(3, 40, (batch, length), device='cuda')
++            cache = raw.new_cache(batch, 'cuda', torch.float32)
++            compiled(prompt, cache=cache, cache_mode='prefill')
++            for position in range(length, 180):
++                cache.valid_length = position + 1
++                token = torch.randint(3, 40, (batch, 1), device='cuda')
++                positions = torch.full((batch, 1), position, device='cuda')
++                actual = compiled(token, positions=positions, cache=cache, cache_mode='decode')
++                expected = raw(token, positions=positions, cache=cache, cache_mode='decode')
++                torch.testing.assert_close(actual, expected, atol=1e-5, rtol=1e-4)
++            cache.valid_length = length + 1
++            token = torch.randint(3, 40, (batch, 1), device='cuda')
++            positions = torch.full((batch, 1), length, device='cuda')
++            torch.testing.assert_close(
++                compiled(token, positions=positions, cache=cache, cache_mode='decode'),
++                raw(token, positions=positions, cache=cache, cache_mode='decode'), atol=1e-5, rtol=1e-4)
++    assert not compiled.compile_fallbacks
+--- a/tests/test_training_policy.py
++++ b/tests/test_training_policy.py
+@@ -0,0 +1,71 @@
++"""Historical configuration compatibility and explicit policy overrides."""
++import copy
++from pathlib import Path
++import importlib.util
++import sys
++
++import pytest
++import yaml
++from cot_navigation.config import apply_training_profile, load_config, to_plain
++
++ROOT = Path(__file__).resolve().parents[1]
++
++
++def module(name, filename):
++    spec = importlib.util.spec_from_file_location(name, ROOT / 'scripts' / filename)
++    result = importlib.util.module_from_spec(spec)
++    sys.modules[name] = result
++    spec.loader.exec_module(result)
++    return result
++
++
++def test_legacy_resolved_diagnostics_survive_loading_but_new_profile_wins(tmp_path):
++    resolved = tmp_path / 'resolved_config.yaml'
++    raw = to_plain(load_config([ROOT / 'configs/experiments/main_context_direct.yaml']))
++    raw['evaluation'].pop('trace_diagnostics')
++    raw['evaluation'].pop('extra_query_views')
++    resolved.write_text(yaml.safe_dump(raw))
++    assert load_config([resolved]).evaluation.trace_diagnostics
++    assert not load_config([resolved, ROOT / 'configs/train/throughput.yaml']).evaluation.trace_diagnostics
++    original = {'train': {'eval_interval': 5000, 'max_steps': 123456},
++                'model': {'swa_records': 1, 'compile': True},
++                'evaluation': {'extra_sets': ['wide=old'], 'final_checkpoints': ['best', 'last']}}
++    saved = copy.deepcopy(original)
++    new = apply_training_profile(original)
++    assert original == saved
++    assert new['train']['max_steps'] == 123456
++    assert new['train']['eval_interval'] == 20000
++    assert not new['model']['compile'] and not new['evaluation']['compile_generation']
++    assert new['evaluation']['final_checkpoints'] == ['last']
++    assert not new['evaluation']['extra_sets']
++
++
++def test_resume_accepts_runtime_policy_changes_but_rejects_loss_change():
++    runner = module('policy_formal_runner', 'train_first_round.py')
++    args = runner.parse_args(['--run-name', 'policy_unit'])
++    _, jobs = runner.build_jobs(args)
++    new = runner.plan_record(jobs)
++    old = copy.deepcopy(new)
++    for entry in old.values():
++        entry['config']['train'].update(eval_interval=5000, free_eval_interval=10000,
++                                         max_tokens_per_microbatch=16384, log_interval=10)
++        entry['config']['evaluation'].update(final_checkpoints=['best', 'last'], trace_diagnostics=True)
++        entry['config']['evaluation'].pop('extra_query_views')
++    runner.check_resume_plan(old, new)
++    bad = copy.deepcopy(new)
++    bad['context/direct']['config']['train']['trace_loss_lambda'] = 4.
++    with pytest.raises(ValueError, match='differs'):
++        runner.check_resume_plan(old, bad)
++
++
++def test_scale_user_evaluation_overrides_win_over_suite_defaults():
++    scale = module('policy_scale_runner', 'scale.py')
++    args = scale.parse_args(['--setting', 'context', '--run-name', 'policy_unit', '--dry-run',
++        '--set', 'train.eval_interval=40000', '--set', 'train.free_eval_interval=40000',
++        '--set', 'evaluation.test_samples=32', '--set', 'evaluation.extra_sets=[wide=data/custom]'])
++    _, jobs = scale.build_jobs(args)
++    for job in jobs:
++        cfg = load_config([job.config], job.overrides)
++        assert cfg.train.eval_interval == cfg.train.free_eval_interval == 40000
++        assert cfg.evaluation.test_samples == 32
++        assert cfg.evaluation.extra_sets == ('wide=data/custom',)

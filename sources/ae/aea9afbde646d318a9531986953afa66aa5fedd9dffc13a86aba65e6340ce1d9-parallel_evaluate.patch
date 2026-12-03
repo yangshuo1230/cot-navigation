@@ -1,0 +1,36 @@
+--- a/studies/n64_clean/evaluate.py
++++ b/studies/n64_clean/evaluate.py
+@@ -17,15 +17,25 @@
+  cfg=load_config([job['config']]);cfg.output_dir=str(OUT/'evaluations'/job['name']/f'step_{a.step:08d}');cfg.tracking.mode='disabled';cfg.model.compile=False;cfg.train.compile_loss=False;cfg.train.compile_model_loss=False;cfg.runtime.cuda_device=a.gpu
+  assert cfg.model.max_seq_len==4096 and cfg.evaluation.test_samples==1024
+  assert cfg.evaluation.save_trace_tokens and cfg.train.semantic_evaluation
++ folder=Path(os.environ.get('COT_PANEL_DEST',cfg.output_dir))
++ worker=os.environ.get('COT_PANEL_WORKER')
++ cfg.output_dir=str(folder/__COT_EVIDENCE_000000____COT_EVIDENCE_000001____COT_EVIDENCE_000002__ if worker==__COT_EVIDENCE_000003____COT_EVIDENCE_000004____COT_EVIDENCE_000005__ else folder)
+  print('START',a.job,a.step,'GPU',a.gpu,flush=True)
+  t=Trainer(cfg,evaluation_checkpoint=str(checkpoint));t.raw.eval()
+  def forbid(*a,**k):raise RuntimeError('optimizer update forbidden in evaluation')
+  t.opt.step=forbid
++ if worker is not None:
++  from parallel_panels import share_log
++  folder.mkdir(parents=True,exist_ok=True)
++  share_log(t,folder)
++  t.out=folder
++ cfg.output_dir=str(folder)
+  source_sha={str(p.relative_to(ROOT)):file_sha256(p) for p in [ROOT/'src/cot_navigation/protocols/clean_audit.py',ROOT/'src/cot_navigation/evaluation/metrics.py',ROOT/'src/cot_navigation/evaluation/rollout.py',ROOT/'src/cot_navigation/training/trainer.py']}
+  own=job['name'].split('/')[0]
+  panels=sorted(plan['panels'],key=lambda x: (0 if x['name']==own+'_n64' else 1 if x['name']==own+'_n100' else 2 if x['kind']=='basic' else 3, x['family'],x['n']))
+  checkpoint_sha=file_sha256(checkpoint)
+  for panel in panels:
++  if 'COT_PANEL_NAMES' in os.environ and panel['name'] not in os.environ['COT_PANEL_NAMES'].split(','):continue
+   if a.panel and panel['name']!=a.panel:continue
+   if panel['kind']=='structure' and a.step not in plan['structure_global_steps']:continue
+   source=json.load(open(Path(panel['root'])/'manifest.json'));assert source['splits']['test']['count']==1024
+@@ -45,4 +55,6 @@
+   predictions=reportpath.parent/f"predictions_test_milestone-{panel['name']}.jsonl"
+   atomic_json(receipt,{'identity':key,'seconds':time.monotonic()-start,'report':str(reportpath),'report_sha256':file_sha256(reportpath),'predictions_sha256':file_sha256(predictions),'budget_limited':True});print('EVALUATED',panel['name'],time.monotonic()-start,flush=True)
+  t.tracker.finish()
+-if __name__=='__main__':main()
++if __name__=='__main__':
++ from parallel_panels import dispatch
++ dispatch(main)
